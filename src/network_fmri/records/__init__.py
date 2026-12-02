@@ -16,7 +16,7 @@ from network_fmri.records.collect import collect_study
 from network_fmri.records.database import SCHEMA_VERSION, build_database
 from network_fmri.records.mechababs import collect_attempts, stage_name
 from network_fmri.records.inventory import (
-    SOURCE_MANIFEST, inventory_dataset, keyed_datasets, manifest_inventory, study_datasets,
+    SOURCE_MANIFEST, inventory_dataset, manifest_inventory, study_datasets,
 )
 from network_fmri.records.models import Artifact
 from network_fmri.records.history import read_history
@@ -30,7 +30,7 @@ def build_index(config: WorkflowConfig, output: Path) -> dict[str, object]:
         config.mechababs.study_dir, raw_slot=config.mechababs.raw_slot
     )
     study = config.mechababs.study_dir
-    datasets = keyed_datasets(study, list(study_datasets(study)))
+    datasets = list(study_datasets(study))
     inventories = tuple(inventory_dataset(root, identity) for identity, root in datasets)
     raw_id = next(identity for identity, root in datasets
                   if root == study / 'sourcedata' / config.mechababs.raw_slot)
@@ -38,9 +38,10 @@ def build_index(config: WorkflowConfig, output: Path) -> dict[str, object]:
                             for receipt in collect_surface_lineage(root, identity, raw_id))
     derivatives, sources = _derivative_roots(study, records.derivatives, datasets)
     inventories += tuple(inventory for _, _, inventory in sources)
-    datasets += [(key, root) for key, root, _ in sources]
     locations = tuple(Artifact("dataset", root.relative_to(study).as_posix(),
                                kind="dataset:" + identity) for identity, root in datasets)
+    # A named source sits at its project path in the Oak study, where publication audits it.
+    locations += tuple(Artifact("dataset", project, kind="dataset:" + key) for key, project, _ in sources)
     records = replace(records, lineage=records.lineage + inventories + surface_lineage, artifacts=records.artifacts + locations)
     current = ProcessingManager(config).status()
     live_attempts = collect_attempts(SimpleNamespace(status=lambda: current))
@@ -76,26 +77,30 @@ def build_index(config: WorkflowConfig, output: Path) -> dict[str, object]:
 
 
 def _derivative_roots(study, entries, datasets):
-    """Key each reviewed fMRIPrep source; add unregistered named sources as index roots.
+    """Key each reviewed fMRIPrep source; add named sources as index roots.
 
-    A registered source keeps its registered key. A named-derivative source that is
-    not registered (for example a clone of the campaign dataset) is keyed
-    ``<dataset-id>@<path>`` so it never shares artifact identities with the original.
+    A campaign source keeps its registered key. A named source is unregistered and
+    outside the study (for example a clone of the campaign dataset); it is keyed
+    ``<dataset-id>@<path>`` so it never shares artifact identities with the original,
+    and it is indexed from the root its review read, if that is still a folder.
     """
     registered = {root.resolve(): identity for identity, root in datasets}
     result, sources = [], []
     for entry in entries:
-        root = study / entry['source_project']
-        key = registered.get(root.resolve()) if root.exists() else None
-        if key is None and entry['review_kind'] == 'named-derivative':
-            key = entry['source_key']
+        key = None
+        if entry['review_kind'] == 'named-derivative':
+            root = Path(entry['source_root'])
             if root.is_dir() and not root.is_symlink():
+                key = entry['source_key']
                 if (root / '.git').exists():
                     inventory = inventory_dataset(root, key)
                 else:
                     review = next(row['path'] for row in entry['reviews'])
                     inventory = manifest_inventory(root, key, study / review / SOURCE_MANIFEST)
-                sources.append((key, root, inventory))
+                sources.append((key, entry['source_project'], inventory))
+        else:
+            root = study / entry['source_project']
+            key = registered.get(root.resolve()) if root.exists() else None
         result.append({**entry, 'dataset_key': key})
     return result, sources
 

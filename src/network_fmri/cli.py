@@ -88,7 +88,10 @@ def get_parser() -> argparse.ArgumentParser:
     derivative.add_argument("config", type=Path)
     derivative.add_argument("--pilot-subject")
     derivative.add_argument("--source", required=True,
-                            help="derivatives/fMRIPrep-<name> inside the study (ZIP or plain BIDS layout)")
+                            help="fMRIPrep-<name>, unregistered in the study (ZIP or plain BIDS layout)")
+    derivative.add_argument("--source-root", type=Path,
+                            help="read-only source folder outside the working study "
+                                 "(default: <durable sibling>/derivatives/fMRIPrep-<name>)")
     derivative.add_argument("--surface-evidence", required=True,
                             help="registered derivatives/FreeSurfer-...+review dataset with reviewed ribbons")
     derivative.add_argument("--subject", action="append",
@@ -231,7 +234,8 @@ def main(argv: list[str] | None = None) -> int:
             # Deliberately independent of the campaign plan; see docs/dashboard-records.md.
             from network_fmri.derivative_review import review_derivative
             result = review_derivative(config, parsed.source, surface_evidence=parsed.surface_evidence,
-                                       subjects=[s.removeprefix("sub-") for s in parsed.subject or ()])
+                                       subjects=[s.removeprefix("sub-") for s in parsed.subject or ()],
+                                       source_root=parsed.source_root)
             print(json.dumps(result, sort_keys=True))
             return 2 if result["state"] == "output-checks-failed" else 0
         manager = ProcessingManager(config)

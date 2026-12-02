@@ -2,9 +2,10 @@
 
 The campaign stages (``prepare_fmriprep_review`` and ``prepare_registration_qc``)
 review only the configured MechaBABS campaign. This module applies the same
-output checks and fmriprepviz rendering to any fMRIPrep derivative in the study's
-``derivatives/`` folder, in per-subject ZIP or plain BIDS layout. It never reads
-or changes the campaign plan and never writes into the source derivative.
+output checks and fmriprepviz rendering to an unregistered fMRIPrep derivative
+outside the working study, by default its Oak copy, in per-subject ZIP or plain
+BIDS layout. It never reads or changes the campaign plan, never writes into the
+source, and adds only the two companions to the working study.
 """
 from __future__ import annotations
 
@@ -39,44 +40,42 @@ def source_key(dataset_id: str | None, project: str) -> str:
     return f"{dataset_id or 'unversioned'}@{project}"
 
 
-def companion_paths(study: Path, project: str) -> tuple[Path, Path, Path]:
+def companion_paths(study: Path, project: str) -> tuple[Path, Path]:
     source = study / project
     review = source.with_name(source.name + "+review")
     registration = source.with_name(source.name.replace("fMRIPrep-", f"fmriprepviz-{VERSION}-", 1))
-    return source, review, registration
+    return review, registration
 
 
 def _software() -> dict:
     return {"network_fmri": metadata.version("network_fmri"), "nibabel": nib.__version__}
 
 
-def _project(study: Path, name: str, prefix: str) -> str:
+def _project(name: str, prefix: str) -> str:
     """Normalize ``<name>`` or ``derivatives/<name>`` to a study-relative project path."""
     relative = Path(name)
-    if relative.is_absolute():
-        try:
-            relative = relative.relative_to(study)
-        except ValueError:
-            raise ValueError(f"derivative must be inside {study / 'derivatives'}: {name}") from None
     if len(relative.parts) == 1:
         relative = Path("derivatives") / relative
-    if (len(relative.parts) != 2 or relative.parts[0] != "derivatives"
+    if (relative.is_absolute() or len(relative.parts) != 2 or relative.parts[0] != "derivatives"
             or not relative.name.startswith(prefix) or relative.name in {".", ".."}):
         raise ValueError(f"expected derivatives/{prefix}<name>: {name}")
-    path = study / relative
-    if path.is_symlink() or not path.is_dir():
-        raise RuntimeError(f"derivative is not a directory (links are refused): {path}")
     return relative.as_posix()
 
 
-def _require_study(study: Path, runner) -> None:
-    """Untracked folders (such as an unregistered source) are allowed; tracked edits are not."""
-    if Path(_git(study, "rev-parse", "--show-toplevel", runner=runner)).resolve() != study:
-        raise RuntimeError(f"not a DataLad study: {study}")
-    if not _git(study, "config", "--file", ".datalad/config", "--get", "datalad.dataset.id", runner=runner):
-        raise RuntimeError(f"missing DataLad dataset identity: {study}")
-    if _git(study, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all", runner=runner):
-        raise RuntimeError(f"study has uncommitted tracked changes: {study}")
+def _folder(path: Path) -> Path:
+    if path.is_symlink() or not path.is_dir():
+        raise RuntimeError(f"derivative is not a directory (links are refused): {path}")
+    return path.resolve()
+
+
+def _source_root(config, study: Path, project: str, source_root, runner) -> Path:
+    """The unregistered source, read where it lives (default: the Oak study's copy)."""
+    if _git(study, "ls-tree", "HEAD", "--", project, runner=runner):
+        raise RuntimeError(f"{project} is registered in the study; the campaign stages review it")
+    source = _folder(Path(source_root) if source_root else config.mechababs.durable_sibling / project)
+    if source.is_relative_to(study):
+        raise RuntimeError(f"the source must be outside the working study: {source}")
+    return source
 
 
 def _pin(source: Path, commit: str, relative: str, runner) -> str | None:
@@ -176,9 +175,10 @@ def _create(staging: Path, runner) -> str:
 
 
 def review_derivative(config, name: str, *, surface_evidence: str, subjects=None,
-                      runner=subprocess.run) -> dict:
-    """Create ``<name>+review`` and ``fmriprepviz-<version>-<suffix>`` beside the source.
+                      source_root=None, runner=subprocess.run) -> dict:
+    """Create ``<name>+review`` and ``fmriprepviz-<version>-<suffix>`` in the study.
 
+    The source is read from ``source_root``, by default ``<Oak study>/<project>``.
     Both outputs are new DataLad datasets registered in the study. Existing folders
     are never reused. Output checks that report issues skip rendering, as in the
     campaign handoff.
@@ -186,9 +186,10 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
     if config.mechababs is None:
         raise ValueError("workflow configuration is missing [mechababs]")
     study = config.mechababs.study_dir.resolve()
-    _require_study(study, runner)
-    project = _project(study, name, "fMRIPrep-")
-    source, review, registration = companion_paths(study, project)
+    _require_dataset(study, runner=runner)
+    project = _project(name, "fMRIPrep-")
+    source = _source_root(config, study, project, source_root, runner)
+    review, registration = companion_paths(study, project)
     for destination in (review, registration):
         if destination.exists() or destination.is_symlink():
             raise RuntimeError(f"refusing to write into an existing folder: {destination}")
@@ -198,7 +199,7 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
     raw = study / "sourcedata" / config.mechababs.raw_slot
     raw_id = _require_dataset(raw, runner=runner)
     raw_commit = _git(raw, "rev-parse", "HEAD", runner=runner)
-    surface_root = study / _project(study, surface_evidence, "FreeSurfer-")
+    surface_root = _folder(study / _project(surface_evidence, "FreeSurfer-"))
     surface_id, surface_commit = _registered(surface_root, study, runner)
     surface_receipt = json.loads((surface_root / "code/network_fmri/surface-evidence.json").read_text())
 
@@ -225,6 +226,7 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
         "review_kind": REVIEW_KIND,
         "active_campaign": False,
         "source_project": project,
+        "source_root": str(source),
         "source_layout": info["layout"],
         "source_key": info["key"],
         "source_dataset_id": info["dataset_id"],
@@ -235,7 +237,7 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
         "subjects": list(subjects),
     }
 
-    with tempfile.TemporaryDirectory(prefix=".derivative-review-", dir=source.parent) as temporary:
+    with tempfile.TemporaryDirectory(prefix=".derivative-review-", dir=review.parent) as temporary:
         temporary = Path(temporary)
         staging = temporary / "review"
         identity = _create(staging, runner)
@@ -338,15 +340,15 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
             raise RuntimeError("review inputs changed during the review")
         runner(("datalad", "save", "-d", str(staging), "-m",
                 f"Check outputs of {source.name} (not the active campaign)"), check=True)
-        staging.rename(review)
         if rendered is not None:
             runner(("datalad", "save", "-d", str(rendered), "-m",
                     f"Render fmriprepviz for {source.name} (not the active campaign)"), check=True)
+        staging.rename(review)
+        if rendered is not None:
             rendered.rename(registration)
     saved = [review] + ([registration] if rendered is not None else [])
-    for path in saved:
-        runner(("datalad", "save", "-d", str(study), "-m",
-                f"Register {path.name} review companion", str(path)), check=True)
+    runner(("datalad", "save", "-d", str(study), "-m",
+            f"Register review companions of {Path(project).name}", *map(str, saved)), check=True)
     return {"state": "complete" if status == "success" else "output-checks-failed",
             "source_project": project, "source_key": info["key"], "layout": info["layout"],
             "review": str(review), "registration": str(registration) if rendered is not None else None}

@@ -208,12 +208,12 @@ def _derivative(derivatives: dict, project: str, inputs: dict) -> dict:
     named = inputs.get('review_kind') == 'named-derivative'
     entry = derivatives.setdefault(project, {
         'source_project': project, 'review_kind': 'campaign', 'source_key': None,
-        'source_layout': 'zip', 'source_dataset_id': None, 'source_commits': [],
+        'source_root': None, 'source_layout': 'zip', 'source_dataset_id': None, 'source_commits': [],
         'source_manifest_sha256': None, 'reviews': [], 'registrations': [],
     })
     if named:
         entry.update(review_kind='named-derivative', source_key=inputs['source_key'],
-                     source_layout=inputs['source_layout'],
+                     source_root=inputs['source_root'], source_layout=inputs['source_layout'],
                      source_manifest_sha256=inputs['source_manifest']['sha256'])
     entry['source_dataset_id'] = entry['source_dataset_id'] or inputs.get('source_dataset_id')
     if inputs.get('source_commit'):

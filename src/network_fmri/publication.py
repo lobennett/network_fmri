@@ -90,6 +90,21 @@ def publish_behavioral_inputs(source, target, *, runner=subprocess.run):
     return published
 
 
+def _registered_datasets(study, raw_slot, runner):
+    """Registered raw and derivative datasets, each required at its registered commit."""
+    roots={}
+    for entry in _git(study,'ls-tree','-r','HEAD',runner=runner).splitlines():
+        header,relative = entry.split('\t',1)
+        path=Path(relative)
+        if header.startswith('160000 ') and (relative==f'sourcedata/{raw_slot}'
+                or (len(path.parts)==2 and path.parts[0]=='derivatives')):
+            revision=header.split()[2]
+            if _git(study/path,'rev-parse','HEAD',runner=runner)!=revision:
+                raise RuntimeError(f'dataset is not registered at its current commit: {relative}')
+            roots[relative]=revision
+    return roots
+
+
 def publish_study(config,*,index=None,group=None,runner=subprocess.run):
     study = config.mechababs.study_dir.resolve()
     destination = config.mechababs.durable_sibling.resolve()
@@ -103,17 +118,7 @@ def publish_study(config,*,index=None,group=None,runner=subprocess.run):
     head = runner(('git', 'rev-parse', '--verify', 'HEAD'), cwd=str(destination), capture_output=True, text=True)
     if head.returncode == 0 and _identity(study, runner) != _identity(destination, runner):
         raise RuntimeError('Oak study dataset identity differs')
-    roots=[]
-    for entry in _git(study,'ls-tree','-r','HEAD',runner=runner).splitlines():
-        header,relative = entry.split('\t',1)
-        path=Path(relative)
-        if header.startswith('160000 ') and (relative==f'sourcedata/{config.mechababs.raw_slot}'
-                or (len(path.parts)==2 and path.parts[0]=='derivatives')):
-            source=study/path
-            revision=header.split()[2]
-            if _git(source,'rev-parse','HEAD',runner=runner)!=revision:
-                raise RuntimeError(f'dataset is not registered at its current commit: {relative}')
-            roots.append(relative)
+    roots=list(_registered_datasets(study,config.mechababs.raw_slot,runner))
     if f'sourcedata/{config.mechababs.raw_slot}' not in roots:
         raise RuntimeError('canonical BIDS subdataset is not registered')
     published={relative:publish_dataset(study/relative,destination/relative,runner=runner) for relative in roots}
@@ -144,12 +149,17 @@ def publish_study(config,*,index=None,group=None,runner=subprocess.run):
 
 
 def require_published(study, destination, *, raw_slot, runner=subprocess.run):
-    """Require the Oak copy to hold exactly the working study's committed datasets.
+    """Require a clean working study whose committed datasets Oak holds exactly.
 
-    Untracked folders on Oak (unregistered derivatives) are allowed; tracked edits,
-    a different study commit, or a registered dataset at another commit are not.
+    The working study must pass the same checks as ``publish_study``, because the
+    index is built from it. Untracked folders on Oak (unregistered derivatives) are
+    allowed; tracked edits, a different study commit, or a registered dataset at
+    another commit are not.
     """
     study, destination = Path(study).resolve(), Path(destination).resolve()
+    if _git(study, 'status', '--porcelain', '--untracked-files=normal', runner=runner):
+        raise RuntimeError('study has uncommitted changes; publication stopped')
+    roots = _registered_datasets(study, raw_slot, runner)
     revision = _git(study, 'rev-parse', 'HEAD', runner=runner)
     if _identity(study, runner) != _identity(destination, runner):
         raise RuntimeError('Oak study dataset identity differs')
@@ -157,13 +167,9 @@ def require_published(study, destination, *, raw_slot, runner=subprocess.run):
         raise RuntimeError('Oak study is not at the working study commit; publish or fast-forward first')
     if _git(destination, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all', runner=runner):
         raise RuntimeError('Oak study has uncommitted tracked changes')
-    for entry in _git(study, 'ls-tree', '-r', 'HEAD', runner=runner).splitlines():
-        header, relative = entry.split('\t', 1)
-        path = Path(relative)
-        if header.startswith('160000 ') and (relative == f'sourcedata/{raw_slot}'
-                or (len(path.parts) == 2 and path.parts[0] == 'derivatives')):
-            if _git(destination / path, 'rev-parse', 'HEAD', runner=runner) != header.split()[2]:
-                raise RuntimeError(f'Oak dataset is not at its registered commit: {relative}')
+    for relative, commit in roots.items():
+        if _git(destination / relative, 'rev-parse', 'HEAD', runner=runner) != commit:
+            raise RuntimeError(f'Oak dataset is not at its registered commit: {relative}')
     return revision
 
 
@@ -172,8 +178,9 @@ def publish_index(config, index, *, group=None, runner=subprocess.run):
 
     The unaudited build is recorded as ``source_index_sha256``/``source_index_built_at``.
     The audit records the publication manifest checksum and the fieldmap-sidecar
-    recovery from the committed availability audit. The shared file is replaced
-    atomically under ``.publication.lock`` so readers never see a partial index.
+    recovery from the committed availability audit. ``os.replace`` makes the
+    replacement atomic for readers; ``.publication.lock`` serializes it with other
+    publishers that take the same lock.
     """
     import sqlite3
     from network_fmri.records import build_index

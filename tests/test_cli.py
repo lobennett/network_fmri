@@ -336,13 +336,16 @@ def test_review_derivative_skips_the_campaign_plan(monkeypatch, capsys, state, c
     monkeypatch.setattr(cli.WorkflowConfig, 'load', lambda path: config)
     monkeypatch.setattr(cli, 'ProcessingManager', lambda value: pytest.fail('campaign plan was read'))
     calls = []
-    def review(value, source, *, surface_evidence, subjects):
-        calls.append((value, source, surface_evidence, subjects))
+    def review(value, source, *, surface_evidence, subjects, source_root):
+        calls.append((value, source, surface_evidence, subjects, source_root))
         return {'state': state}
     monkeypatch.setattr(derivative_review, 'review_derivative', review)
     assert cli.main(['processing', 'review-derivative', 'workflow.toml', '--source', 'fMRIPrep-x',
                      '--surface-evidence', 'FreeSurfer-y+review', '--subject', 'sub-s03']) == code
-    assert calls == [(config, 'fMRIPrep-x', 'FreeSurfer-y+review', ['s03'])]
+    assert cli.main(['processing', 'review-derivative', 'workflow.toml', '--source', 'fMRIPrep-x',
+                     '--source-root', '/elsewhere/fMRIPrep-x', '--surface-evidence', 'FreeSurfer-y+review']) == code
+    assert calls == [(config, 'fMRIPrep-x', 'FreeSurfer-y+review', ['s03'], None),
+                     (config, 'fMRIPrep-x', 'FreeSurfer-y+review', [], Path('/elsewhere/fMRIPrep-x'))]
     assert state in capsys.readouterr().out
 
 

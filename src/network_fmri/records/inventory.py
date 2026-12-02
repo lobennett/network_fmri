@@ -99,29 +99,6 @@ def study_datasets(study: Path):
 SOURCE_MANIFEST = "code/network_fmri/source-manifest.json"
 
 
-def keyed_datasets(study: Path, datasets: list) -> list:
-    """Give registered derivatives that share one DataLad id at different paths distinct keys.
-
-    A clone keeps its original's DataLad id (v3 was cloned from v2). The derivative
-    with the lexicographically first study-relative path keeps the bare id, so
-    existing records keep their artifact identities; each other derivative is keyed
-    ``<dataset-id>@<path>``. Symlinked compatibility paths resolve to one root and
-    are not duplicates. Roots outside ``derivatives/`` keep their ids unchanged.
-    """
-    claimed: dict[str, Path] = {}
-    order = sorted(
-        (root.relative_to(study).as_posix(), index)
-        for index, (_, root) in enumerate(datasets)
-        if root.relative_to(study).parts[:1] == ("derivatives",)
-    )
-    keys = {}
-    for relative, index in order:
-        identity, root = datasets[index]
-        first = claimed.setdefault(identity, root.resolve())
-        keys[index] = identity if first == root.resolve() else f"{identity}@{relative}"
-    return [(keys.get(index, identity), root) for index, (identity, root) in enumerate(datasets)]
-
-
 def manifest_inventory(root: Path, key: str, manifest: Path) -> dict:
     """Inventory an unversioned source from the checksum manifest its review recorded."""
     value = json.loads(manifest.read_text())

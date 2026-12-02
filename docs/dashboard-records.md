@@ -58,26 +58,45 @@ task-model and timeseries exclusions and previews the recorded behavior and even
 
 The campaign stages review only the configured campaign. To show another fMRIPrep
 derivative, such as a rerun cloned from the campaign or a plain BIDS discovery run,
-build its review companions with:
+run these steps in order:
 
 ```bash
+# 1. In a compute allocation, once per source.
 uv run --frozen network-fmri processing review-derivative workflow.toml \
   --source fMRIPrep-<name> --surface-evidence FreeSurfer-8.2.0+<campaign>+review \
-  [--subject s03 ...]
+  [--source-root <folder>] [--subject s03 ...]
+# 2. Copy the new companions to Oak and push the study commit that registers them.
+uv run --frozen network-fmri publish workflow.toml --group <group>
+# 3. Rebuild and install the shared index.
+uv run --frozen network-fmri records publish workflow.toml --group <group> \
+  --index <shared records.sqlite>
 ```
 
-The source must be a folder in the study's `derivatives/`, in per-subject ZIP layout
-(`sub-<id>_*.zip`) or plain BIDS layout (`sub-<id>/` with top-level HTML reports).
-The command never reads the campaign plan, never registers the source, and never
-writes into it. It runs the campaign's output checks and pinned fmriprepviz, then
-creates `derivatives/fMRIPrep-<name>+review` and
-`derivatives/fmriprepviz-0.1.0-<name>` as new DataLad datasets registered in the
-study. It refuses existing folders. If the checks find issues, it saves the
-`+review` dataset, skips rendering and exits with code 2.
+Step 1 reads the source where it lives: by default
+`<durable sibling>/derivatives/fMRIPrep-<name>` in the Oak study, or the
+`--source-root` folder, which must be outside the working study. The source must
+not be registered in the study; the campaign stages review registered
+derivatives. It must be in per-subject ZIP layout (`sub-<id>_*.zip`) or plain
+BIDS layout (`sub-<id>/` with top-level HTML reports). The command never reads the
+campaign plan, never registers the source, and never writes into it. It requires
+a clean working study, runs the campaign's output checks and pinned fmriprepviz,
+then creates `derivatives/fMRIPrep-<name>+review` and
+`derivatives/fmriprepviz-0.1.0-<name>` as new DataLad datasets. It saves both
+before moving them into the study, and then registers both with one study commit;
+nothing else is added to the working study. It refuses existing folders. If the
+checks find issues, it saves and registers only the `+review` dataset, skips
+rendering and exits with code 2.
+
+In step 2, a source at its default location is an untracked folder in the Oak
+study. After the push, `publish`'s final check therefore stops with "Oak study has
+uncommitted changes after publication". By then the companions are on Oak at
+their registered commits, but `publish` has applied no `--group` permissions and
+built no index. Step 3 tolerates untracked Oak folders and installs the index.
 
 Both receipts (`code/network_fmri/fmriprep-evidence.json` and
 `registration-qc.json`) record `review_kind: "named-derivative"`,
-`active_campaign: false`, `source_project`, `source_layout`, `source_key`,
+`active_campaign: false`, `source_project` (always `derivatives/fMRIPrep-<name>`),
+`source_root` (the absolute folder read), `source_layout`, `source_key`,
 `source_dataset_id`, `source_commit` and `source_raw_commit` (null without `.git`),
 software versions, and `source_manifest`. The manifest,
 `code/network_fmri/source-manifest.json` in the `+review` dataset, lists the
@@ -98,6 +117,7 @@ source, sorted by `source_project`:
 | `active` | `true` only when `source_project` equals `active_projects.fmriprep.path` |
 | `dataset_key` | Key of the source's files in `artifact_versions.dataset_id`; null if not indexed |
 | `source_key` | Key the named review recorded; null for campaign reviews |
+| `source_root` | Absolute folder the named review read; null for campaign reviews |
 | `source_layout` | `zip` or `bids` |
 | `source_dataset_id` | DataLad id, or null for a plain folder |
 | `source_commits` | Source commits named by its companions; empty without Git |
@@ -117,13 +137,14 @@ Findings from named reviews also carry `source_project`, `source_key`,
 `fmriprepviz` stage attempts, so campaign attempt numbers and history stay fixed.
 
 Dataset roots are `artifacts` rows with `kind = 'dataset:<key>'` and a
-study-relative `path`. A registered dataset's key is its DataLad id. A clone keeps
-its original's id, so when registered derivatives at different real paths share
-an id, the first path in sort order keeps the bare id and each other is keyed
-`<id>@<path>`. An unregistered named source is always keyed `<id>@<path>`, or
-`unversioned@<path>` without Git. Its files are inventoried from Git, or from the
-review's manifest. The six archives that v3 shares with v2 therefore get distinct
-artifact ids, and every v2 id is unchanged. Publication records archive members
+study-relative `path`. A registered dataset's key is its DataLad id. A named
+source is never registered. It is keyed `<id>@<source_project>`, or
+`unversioned@<source_project>` without Git, and its root row's `path` is
+`source_project`, where publication audits it in the Oak study. The index
+inventories its files at `source_root`, from Git or from the review's manifest.
+If that folder is gone or is a link, the entry's `dataset_key` is null and the
+source has no root row. The six archives that v3 shares with v2 therefore get
+distinct artifact ids, and every v2 id is unchanged. Publication records archive members
 in `archived_inputs` for ZIP sources only; plain BIDS files are already listed
 individually.
 
@@ -131,10 +152,13 @@ individually.
 
 `network-fmri records publish workflow.toml --index <shared records.sqlite> --group
 <group>` rebuilds the index from the working study and audits it against the
-configured Oak copy. It copies and pushes nothing. It refuses unless the Oak study
-is at the working study's commit, has no tracked edits, and holds every registered
-derivative and the raw dataset at their registered commits; untracked Oak folders
-are allowed. `publish --index` uses the same rebuild after copying datasets.
+configured Oak copy. It copies and pushes nothing. Because the index is built from
+the working study, it first applies `publish`'s checks to it: no uncommitted or
+untracked changes, and every registered derivative and the raw dataset at its
+registered commit. It then refuses unless the Oak study is at the working study's
+commit, has no tracked edits, and holds those datasets at the same commits.
+Untracked Oak folders, such as named sources, are allowed. `publish --index` uses
+the same rebuild after copying datasets.
 
 Both record the provenance keys of the 2026-10-15 index:
 
@@ -145,8 +169,9 @@ Both record the provenance keys of the 2026-10-15 index:
 | `historical_sidecars_recovered`, `sidecar_recovery_base` | `fieldmap_sidecar_recovery` in `publication/availability-audit.json` |
 
 The 1,112 recovered sidecar locations live in the committed `file-locations.json`,
-so a rebuild restores them through `artifact_locations`. The installed file is
-replaced atomically under the `.publication.lock` beside it.
+so a rebuild restores them through `artifact_locations`. `os.replace` swaps in the
+installed file atomically for readers. The `.publication.lock` beside it serializes
+index replacement with other publishers that take the same lock.
 
 ## Known gaps
 
