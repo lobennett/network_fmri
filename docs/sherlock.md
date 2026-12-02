@@ -188,8 +188,35 @@ network-fmri publish workflow.toml --group oak_russpold --index /oak/stanford/gr
 ```
 
 Publication copies committed raw and derivative datasets, retains their DataLad
-identities, and refuses dirty or divergent destinations. Scratch remains the
+identities, and refuses dirty or divergent destinations. Its final check also
+refuses untracked folders in the Oak study, such as unregistered derivatives.
+When the Oak study already holds the working study's commit, rebuild only the
+index with `network-fmri records publish workflow.toml --group oak_russpold
+--index <records.sqlite>`. It tolerates untracked Oak folders and copies nothing
+(see [rebuilding the shared index](dashboard-records.md#rebuilding-the-shared-index)). Scratch remains the
 working copy. Manual scan, surface, and final approvals are still required.
+
+To review another fMRIPrep derivative for the dashboard, run
+`processing review-derivative` in a compute allocation. It hashes every ZIP
+archive, or every file it reads in a plain BIDS layout, and renders one fmriprepviz
+viewer per subject, so it is not login-node work. The source stays read-only and
+unregistered; missing annex content is an error, not a `datalad get`.
+
+```bash
+uv run --frozen network-fmri processing review-derivative workflow.toml \
+  --source fMRIPrep-25.2.7-rc1+full+network-v3 \
+  --surface-evidence FreeSurfer-8.2.0+network-v2+review
+uv run --frozen network-fmri processing review-derivative workflow.toml \
+  --source fMRIPrep-26.0.0.dev145+full+discovery-coreg-session \
+  --surface-evidence FreeSurfer-8.2.0+network-v2+review \
+  --subject s03 --subject s10 --subject s19 --subject s29 --subject s43
+```
+
+The source must be in the configured study's `derivatives/`. Companions are
+written once and never replaced, so pilot one subject with `--pilot-subject` and a
+copied TOML whose study path is a separate pilot study.
+The command does not change the campaign, GLM or QA inputs, exports, completion
+checks or approvals.
 
 `scripts/run_study.sh workflow.toml [dashboard-index]` initializes the study,
 advances processing to manual review, and publishes before and after processing.

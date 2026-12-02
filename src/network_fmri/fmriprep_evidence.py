@@ -84,10 +84,10 @@ def expected_runs(raw, subject, *, runner=subprocess.run):
     return expected
 
 
-def _image_timing(archive, member):
-    with archive.open(member) as raw:
-        stream = gzip.GzipFile(fileobj=raw) if member.filename.endswith(".gz") else raw
-        if member.filename.endswith(".dtseries.nii"):
+def _image_timing(opener, name):
+    with opener() as raw:
+        stream = gzip.GzipFile(fileobj=raw) if name.endswith(".gz") else raw
+        if name.endswith(".dtseries.nii"):
             image = nib.Cifti2Image.from_file_map(
                 {"image": nib.FileHolder(fileobj=stream)}
             )
@@ -105,8 +105,103 @@ def _image_timing(archive, member):
         ) * factor if factor else None
 
 
+def _archive_members(archive, subject):
+    """Validate every ZIP member, then return (path below the root, opener) pairs."""
+    seen, roots = set(), set()
+    members = archive.infolist()
+    for member in members:
+        parts = member.filename.rstrip("/").split("/")
+        subjects = set(
+            re.findall(r"(?:^|[/_])(sub-[A-Za-z0-9]+)(?=[/_.]|$)", member.filename)
+        )
+        if (
+            len(parts) < 1
+            or any(p in {"", ".", "..", ".git", ".datalad"} for p in parts)
+            or "\\" in member.filename
+            or "\x00" in member.filename
+            or member.filename in seen
+            or member.flag_bits & 1
+            or stat.S_IFMT(member.external_attr >> 16)
+            not in {0, stat.S_IFREG, stat.S_IFDIR}
+            or subjects - {f"sub-{subject}"}
+        ):
+            raise ValueError(f"unsafe ZIP member: {member.filename}")
+        seen.add(member.filename)
+        roots.add(parts[0])
+    if len(roots) != 1:
+        raise ValueError("expected a single fMRIPrep archive root")
+    return [
+        (Path(*member.filename.split("/")[1:]), lambda m=member: archive.open(m))
+        for member in members
+        if not member.is_dir()
+    ]
+
+
+_BIDS_DATATYPES = {"anat", "func", "fmap"}
+
+
+def directory_members(root, subject):
+    """List one subject's fMRIPrep outputs in a plain BIDS derivative directory.
+
+    Only the subject's top-level reports, ``figures`` and BIDS datatype folders are
+    read; job diagnostics beside them are ignored. Links and names that mention
+    another subject are refused before anything is written.
+    """
+    root = Path(root)
+    base = root / f"sub-{subject}"
+    if base.is_symlink() or not base.is_dir():
+        raise RuntimeError(f"missing fMRIPrep outputs for sub-{subject}: {base}")
+    selected = []
+    for path in sorted(root.glob(f"sub-{subject}*.html")):
+        if _is_report(path.relative_to(root), subject):
+            selected.append(path.relative_to(root))
+    for directory, folders, files in os.walk(base, followlinks=False):
+        for name in folders + files:
+            path = Path(directory) / name
+            relative = path.relative_to(root)
+            parts = relative.parts
+            wanted = len(parts) > 1 and (
+                parts[1] in {"figures", *_BIDS_DATATYPES}
+                or (parts[1].startswith("ses-") and (len(parts) == 2 or parts[2] in _BIDS_DATATYPES))
+            )
+            if not wanted:
+                continue
+            if path.is_symlink():
+                raise ValueError(f"unsafe derivative entry (link): {relative}")
+            if name in folders:
+                continue
+            subjects = set(re.findall(r"(?:^|[/_])(sub-[A-Za-z0-9]+)(?=[/_.]|$)", relative.as_posix()))
+            if subjects - {f"sub-{subject}"} or not path.is_file():
+                raise ValueError(f"unsafe derivative entry: {relative}")
+            selected.append(relative)
+        folders[:] = [f for f in folders if not (Path(directory) / f).is_symlink()]
+    return [(relative, lambda r=relative: (root / r).open("rb")) for relative in selected]
+
+
 def inspect_archive(path, subject, expected, target, *, require_cifti=True):
     """Read image headers only; keep reports, figures and confounds as review evidence."""
+    with zipfile.ZipFile(path) as archive:
+        result = inspect_members(
+            _archive_members(archive, subject), subject, expected, target,
+            require_cifti=require_cifti,
+        )
+    result.pop("read")
+    return result
+
+
+def inspect_directory(root, subject, expected, target, *, require_cifti=True):
+    """Apply the archive checks to a plain BIDS derivative without modifying it."""
+    return inspect_members(
+        directory_members(root, subject), subject, expected, target,
+        require_cifti=require_cifti,
+    )
+
+
+def inspect_members(members, subject, expected, target, *, require_cifti=True):
+    """Check one subject's outputs, given (relative path, opener) pairs.
+
+    The result's ``read`` lists every member whose bytes were opened.
+    """
     runs = {
         key: {
             "run": key,
@@ -118,93 +213,70 @@ def inspect_archive(path, subject, expected, target, *, require_cifti=True):
         }
         for key, value in expected.items()
     }
-    evidence, issues, seen, roots = [], [], set(), set()
-    with zipfile.ZipFile(path) as archive:
-        members = archive.infolist()
-        for member in members:
-            parts = member.filename.rstrip("/").split("/")
-            subjects = set(
-                re.findall(r"(?:^|[/_])(sub-[A-Za-z0-9]+)(?=[/_.]|$)", member.filename)
-            )
-            if (
-                len(parts) < 1
-                or any(p in {"", ".", "..", ".git", ".datalad"} for p in parts)
-                or "\\" in member.filename
-                or "\x00" in member.filename
-                or member.filename in seen
-                or member.flag_bits & 1
-                or stat.S_IFMT(member.external_attr >> 16)
-                not in {0, stat.S_IFREG, stat.S_IFDIR}
-                or subjects - {f"sub-{subject}"}
-            ):
-                raise ValueError(f"unsafe ZIP member: {member.filename}")
-            seen.add(member.filename)
-            roots.add(parts[0])
-        if len(roots) != 1:
-            raise ValueError("expected a single fMRIPrep archive root")
-        reports = set()
-        for member in members:
-            if member.is_dir():
+    evidence, issues, read = [], [], []
+    reports = set()
+    for relative, opener in members:
+        if _is_report(relative, subject):
+            reports.add(relative.name)
+        is_bold = relative.name.endswith("_desc-preproc_bold.nii.gz")
+        is_cifti = relative.name.endswith(".dtseries.nii")
+        is_confounds = relative.name.endswith("_desc-confounds_timeseries.tsv")
+        if is_bold or is_cifti or is_confounds:
+            key = run_key(relative)
+            if key not in runs:
+                issues.append(
+                    f"{key}: unexpected output with no matching input run"
+                )
                 continue
-            relative = Path(*member.filename.split("/")[1:])
-            if _is_report(relative, subject):
-                reports.add(relative.name)
-            is_bold = relative.name.endswith("_desc-preproc_bold.nii.gz")
-            is_cifti = relative.name.endswith(".dtseries.nii")
-            is_confounds = relative.name.endswith("_desc-confounds_timeseries.tsv")
-            if is_bold or is_cifti or is_confounds:
-                key = run_key(relative)
-                if key not in runs:
-                    issues.append(
-                        f"{key}: unexpected output with no matching input run"
+            row = runs[key]
+            read.append(relative.as_posix())
+            if is_confounds:
+                with opener() as stream:
+                    reader = csv.DictReader(
+                        io.TextIOWrapper(stream), delimiter="\t"
                     )
-                    continue
-                row = runs[key]
-                if is_confounds:
-                    with archive.open(member) as stream:
-                        reader = csv.DictReader(
-                            io.TextIOWrapper(stream), delimiter="\t"
-                        )
-                        count = sum(1 for _ in reader)
-                    row["confounds"].append(relative.as_posix())
-                    row["confound_rows"] = count
-                else:
-                    volumes, tr = _image_timing(archive, member)
-                    row["outputs"].append(
-                        {
-                            "path": relative.as_posix(),
-                            "kind": "CIFTI" if is_cifti else "BOLD",
-                            "volumes": volumes,
-                            "tr": tr,
-                        }
-                    )
-            # Never materialize full images or unrelated files in the review derivative.
-            if _is_report(relative, subject) or (
-                relative.parts
-                and relative.parts[0] == f"sub-{subject}"
-                and (
-                    "figures" in relative.parts
-                    or is_confounds
-                    or relative.name.endswith("_desc-confounds_timeseries.json")
+                    count = sum(1 for _ in reader)
+                row["confounds"].append(relative.as_posix())
+                row["confound_rows"] = count
+            else:
+                volumes, tr = _image_timing(opener, relative.name)
+                row["outputs"].append(
+                    {
+                        "path": relative.as_posix(),
+                        "kind": "CIFTI" if is_cifti else "BOLD",
+                        "volumes": volumes,
+                        "tr": tr,
+                    }
                 )
-            ):
-                if relative.suffix not in {
-                    ".html",
-                    ".svg",
-                    ".png",
-                    ".jpg",
-                    ".json",
-                    ".tsv",
-                }:
-                    continue
-                output = target / relative
-                output.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(member) as source, output.open("xb") as dest:
-                    shutil.copyfileobj(source, dest)
-                evidence.append(
-                    {"path": relative.as_posix(), "sha256": _sha256(output)}
-                )
-        issues.extend(_missing_reports(reports, subject, expected))
+        # Never materialize full images or unrelated files in the review derivative.
+        if _is_report(relative, subject) or (
+            relative.parts
+            and relative.parts[0] == f"sub-{subject}"
+            and (
+                "figures" in relative.parts
+                or is_confounds
+                or relative.name.endswith("_desc-confounds_timeseries.json")
+            )
+        ):
+            if relative.suffix not in {
+                ".html",
+                ".svg",
+                ".png",
+                ".jpg",
+                ".json",
+                ".tsv",
+            }:
+                continue
+            output = target / relative
+            output.parent.mkdir(parents=True, exist_ok=True)
+            with opener() as source, output.open("xb") as dest:
+                shutil.copyfileobj(source, dest)
+            if relative.as_posix() not in read:
+                read.append(relative.as_posix())
+            evidence.append(
+                {"path": relative.as_posix(), "sha256": _sha256(output)}
+            )
+    issues.extend(_missing_reports(reports, subject, expected))
     for key, row in runs.items():
         expected = row["expected"]
         if len(row["confounds"]) != 1 or row["confound_rows"] != expected["volumes"]:
@@ -234,6 +306,7 @@ def inspect_archive(path, subject, expected, target, *, require_cifti=True):
         "runs": list(runs.values()),
         "issues": issues,
         "evidence": evidence,
+        "read": read,
     }
 
 

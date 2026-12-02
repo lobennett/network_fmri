@@ -29,6 +29,7 @@ class RecordSet:
     decisions: tuple[Decision, ...]
     artifacts: tuple[Artifact, ...]
     lineage: tuple[dict, ...] = ()
+    derivatives: tuple[dict, ...] = ()
 
 
 def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") -> RecordSet:
@@ -89,25 +90,38 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
         ))
 
     _collect_decisions(study / "code/network_fmri/scan_decisions.tsv", study, entities, decisions, findings)
+    derivatives: dict[str, dict] = {}
     for path in sorted(study.glob('derivatives/fMRIPrep-*+review/code/network_fmri/fmriprep-evidence.json')):
         value = _json(path, 'fMRIPrep output checks')
+        inputs = value.get('inputs', {})
+        review = _relative(path, study).split('/code/', 1)[0]
+        source = _named_source(inputs)
+        entry = _derivative(derivatives, inputs.get('source_project') or review.removesuffix('+review'), inputs)
+        entry['reviews'].append({'path': review, 'status': value.get('status')})
         for result in value['subjects']:
             entity = Entity('fmriprep', subject=result['subject'])
             entities[entity.key] = entity
             findings.append(Finding(entity.key, 'fmriprep-output-check',
                 'error' if result['issues'] else 'information', _relative(path, study),
                 json.dumps({'issues': result['issues'], 'runs': result['runs'],
-                            'source_commit': value.get('inputs', {}).get('source_commit')}, sort_keys=True)))
+                            'source_commit': inputs.get('source_commit'), **source}, sort_keys=True)))
         artifacts.append(Artifact('fmriprep-evidence', _relative(path, study), kind='receipt'))
     for path in sorted(study.glob('derivatives/fmriprepviz-*/code/network_fmri/registration-qc.json')):
         value = _json(path, 'registration QC receipt')
-        for subject in value['inputs']['subjects']:
-            attempts.append(StageAttempt('fmriprepviz', f"sub-{subject['subject']}", 1, value['status']))
+        inputs = value['inputs']
+        source = _named_source(inputs)
+        entry = _derivative(derivatives, inputs['source_project'], inputs)
+        entry['registrations'].append({'path': _relative(path, study).split('/code/', 1)[0],
+                                       'status': value['status']})
+        for subject in inputs['subjects']:
+            if not source:
+                # Named derivatives are not campaign attempts; they must not renumber its history.
+                attempts.append(StageAttempt('fmriprepviz', f"sub-{subject['subject']}", 1, value['status']))
             entity = Entity('fmriprep', subject=subject['subject'])
             entities[entity.key] = entity
             findings.append(Finding(entity.key, 'registration-output', 'information', _relative(path, study),
-                json.dumps({'source_commit': value['inputs']['source_commit'],
-                            'source_project': value['inputs']['source_project']}, sort_keys=True)))
+                json.dumps({'source_commit': inputs['source_commit'],
+                            'source_project': inputs['source_project'], **source}, sort_keys=True)))
         artifacts.append(Artifact('fmriprepviz', _relative(path, study), kind='receipt'))
     for path in sorted(study.glob('derivatives/fsqc-*/code/network_fmri/surface-qc.json')):
         value = _json(path, 'FSQC receipt')
@@ -174,7 +188,37 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
         dataset_id, study_commit, tuple(sorted(entities.values(), key=lambda item: item.key)),
         tuple(attempts), tuple(findings), tuple(decisions), tuple(artifacts),
         collect_receipts(study) + collect_native_lineage(raw, raw_id),
+        tuple(derivatives[key] for key in sorted(derivatives)),
     )
+
+
+_NAMED_FIELDS = ('source_project', 'source_key', 'source_layout', 'active_campaign')
+
+
+def _named_source(inputs: dict) -> dict:
+    """Extra finding fields for a named-derivative review; campaign findings stay unchanged."""
+    if inputs.get('review_kind') != 'named-derivative':
+        return {}
+    return {**{key: inputs[key] for key in _NAMED_FIELDS},
+            'source_manifest_sha256': inputs['source_manifest']['sha256']}
+
+
+def _derivative(derivatives: dict, project: str, inputs: dict) -> dict:
+    """One entry per source project; symlinked compatibility paths add companions, not entries."""
+    named = inputs.get('review_kind') == 'named-derivative'
+    entry = derivatives.setdefault(project, {
+        'source_project': project, 'review_kind': 'campaign', 'source_key': None,
+        'source_layout': 'zip', 'source_dataset_id': None, 'source_commits': [],
+        'source_manifest_sha256': None, 'reviews': [], 'registrations': [],
+    })
+    if named:
+        entry.update(review_kind='named-derivative', source_key=inputs['source_key'],
+                     source_layout=inputs['source_layout'],
+                     source_manifest_sha256=inputs['source_manifest']['sha256'])
+    entry['source_dataset_id'] = entry['source_dataset_id'] or inputs.get('source_dataset_id')
+    if inputs.get('source_commit'):
+        entry['source_commits'] = sorted(set(entry['source_commits']) | {inputs['source_commit']})
+    return entry
 
 
 def _collect_flywheel(study, raw, entities, findings, artifacts):

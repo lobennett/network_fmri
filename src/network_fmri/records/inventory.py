@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -93,3 +94,46 @@ def study_datasets(study: Path):
                 continue
             if header.startswith((b"160000 ", b"120000 ")) and (root / path).is_dir():
                 pending.append(root / path)
+
+
+SOURCE_MANIFEST = "code/network_fmri/source-manifest.json"
+
+
+def keyed_datasets(study: Path, datasets: list) -> list:
+    """Give registered derivatives that share one DataLad id at different paths distinct keys.
+
+    A clone keeps its original's DataLad id (v3 was cloned from v2). The derivative
+    with the lexicographically first study-relative path keeps the bare id, so
+    existing records keep their artifact identities; each other derivative is keyed
+    ``<dataset-id>@<path>``. Symlinked compatibility paths resolve to one root and
+    are not duplicates. Roots outside ``derivatives/`` keep their ids unchanged.
+    """
+    claimed: dict[str, Path] = {}
+    order = sorted(
+        (root.relative_to(study).as_posix(), index)
+        for index, (_, root) in enumerate(datasets)
+        if root.relative_to(study).parts[:1] == ("derivatives",)
+    )
+    keys = {}
+    for relative, index in order:
+        identity, root = datasets[index]
+        first = claimed.setdefault(identity, root.resolve())
+        keys[index] = identity if first == root.resolve() else f"{identity}@{relative}"
+    return [(keys.get(index, identity), root) for index, (identity, root) in enumerate(datasets)]
+
+
+def manifest_inventory(root: Path, key: str, manifest: Path) -> dict:
+    """Inventory an unversioned source from the checksum manifest its review recorded."""
+    value = json.loads(manifest.read_text())
+    if value.get("schema_version") != 1:
+        raise ValueError(f"unsupported source manifest: {manifest}")
+    artifacts = []
+    for row in value["files"]:
+        relative = Path(row["path"])
+        if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != row["path"]:
+            raise ValueError("unsafe source manifest path")
+        content = "sha256:" + row["sha256"]
+        artifacts.append({"id": artifact_id(key, row["path"], content), "dataset_id": key,
+                          "path": row["path"], "content_id": content, "commit": None, "source_ids": {},
+                          "availability": "available" if (root / relative).is_file() else "unavailable"})
+    return {"schema_version": 1, "artifacts": artifacts, "attempts": [], "links": []}

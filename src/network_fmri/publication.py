@@ -1,4 +1,7 @@
 """Copy committed study datasets to their durable Oak sibling."""
+from contextlib import closing
+import fcntl
+import hashlib
 import os
 import grp
 import stat
@@ -136,18 +139,63 @@ def publish_study(config,*,index=None,group=None,runner=subprocess.run):
     if group:
         share_permissions(destination,group)
     if index:
-        from network_fmri.records import build_index
-        cache=study.parent/'.network-fmri-cache'/study.name/'published.sqlite'
-        build_index(config,cache)
-        import sqlite3
-        from network_fmri.records.publication import add_publication_records
-        with sqlite3.connect(cache) as db:
-            add_publication_records(db, destination)
-        target=Path(index)
-        target.parent.mkdir(parents=True,exist_ok=True)
-        pending=target.with_suffix('.pending')
-        command=['install','-m','0640']
-        if group:command+=['-g',group]
-        _run((*command,cache,pending),runner)
-        os.replace(pending,target)
+        publish_index(config, index, group=group, runner=runner)
     return {'study':str(destination),'study_commit':revision,'datasets':published}
+
+
+def require_published(study, destination, *, raw_slot, runner=subprocess.run):
+    """Require the Oak copy to hold exactly the working study's committed datasets.
+
+    Untracked folders on Oak (unregistered derivatives) are allowed; tracked edits,
+    a different study commit, or a registered dataset at another commit are not.
+    """
+    study, destination = Path(study).resolve(), Path(destination).resolve()
+    revision = _git(study, 'rev-parse', 'HEAD', runner=runner)
+    if _identity(study, runner) != _identity(destination, runner):
+        raise RuntimeError('Oak study dataset identity differs')
+    if _git(destination, 'rev-parse', 'HEAD', runner=runner) != revision:
+        raise RuntimeError('Oak study is not at the working study commit; publish or fast-forward first')
+    if _git(destination, 'status', '--porcelain', '--untracked-files=no', '--ignore-submodules=all', runner=runner):
+        raise RuntimeError('Oak study has uncommitted tracked changes')
+    for entry in _git(study, 'ls-tree', '-r', 'HEAD', runner=runner).splitlines():
+        header, relative = entry.split('\t', 1)
+        path = Path(relative)
+        if header.startswith('160000 ') and (relative == f'sourcedata/{raw_slot}'
+                or (len(path.parts) == 2 and path.parts[0] == 'derivatives')):
+            if _git(destination / path, 'rev-parse', 'HEAD', runner=runner) != header.split()[2]:
+                raise RuntimeError(f'Oak dataset is not at its registered commit: {relative}')
+    return revision
+
+
+def publish_index(config, index, *, group=None, runner=subprocess.run):
+    """Build the dashboard index from the working study, audit it at Oak, and install it.
+
+    The unaudited build is recorded as ``source_index_sha256``/``source_index_built_at``.
+    The audit records the publication manifest checksum and the fieldmap-sidecar
+    recovery from the committed availability audit. The shared file is replaced
+    atomically under ``.publication.lock`` so readers never see a partial index.
+    """
+    import sqlite3
+    from network_fmri.records import build_index
+    from network_fmri.records.publication import add_publication_records
+    study = config.mechababs.study_dir.resolve()
+    destination = config.mechababs.durable_sibling.resolve()
+    cache = study.parent/'.network-fmri-cache'/study.name/'published.sqlite'
+    build_index(config, cache)
+    with closing(sqlite3.connect(cache)) as db, db:
+        built_at = db.execute("SELECT value FROM metadata WHERE key='built_at'").fetchone()[0]
+        db.executemany('INSERT OR REPLACE INTO metadata VALUES (?,?)', [
+            ('source_index_sha256', hashlib.sha256(cache.read_bytes()).hexdigest()),
+            ('source_index_built_at', built_at)])
+        add_publication_records(db, destination)
+    target = Path(index)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with (target.parent/'.publication.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        pending = target.with_suffix('.pending')
+        command = ['install', '-m', '0640']
+        if group:
+            command += ['-g', group]
+        _run((*command, cache, pending), runner)
+        os.replace(pending, target)
+    return {'index': str(target), 'study': str(destination), 'source_index_built_at': built_at}

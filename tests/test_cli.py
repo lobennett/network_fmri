@@ -327,3 +327,34 @@ def test_processing_output_failures_have_nonzero_exit(monkeypatch,capsys,state,c
     monkeypatch.setattr(handoff,'run_processing',lambda *a,**k:{'state':state})
     assert cli.main(['processing','run','workflow.toml'])==code
     assert state in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('state,code', [('complete', 0), ('output-checks-failed', 2)])
+def test_review_derivative_skips_the_campaign_plan(monkeypatch, capsys, state, code):
+    from network_fmri import derivative_review
+    config = SimpleNamespace(subjects=('s03',))
+    monkeypatch.setattr(cli.WorkflowConfig, 'load', lambda path: config)
+    monkeypatch.setattr(cli, 'ProcessingManager', lambda value: pytest.fail('campaign plan was read'))
+    calls = []
+    def review(value, source, *, surface_evidence, subjects):
+        calls.append((value, source, surface_evidence, subjects))
+        return {'state': state}
+    monkeypatch.setattr(derivative_review, 'review_derivative', review)
+    assert cli.main(['processing', 'review-derivative', 'workflow.toml', '--source', 'fMRIPrep-x',
+                     '--surface-evidence', 'FreeSurfer-y+review', '--subject', 'sub-s03']) == code
+    assert calls == [(config, 'fMRIPrep-x', 'FreeSurfer-y+review', ['s03'])]
+    assert state in capsys.readouterr().out
+
+
+def test_records_publish_checks_oak_before_installing(monkeypatch, capsys, tmp_path):
+    from network_fmri import publication
+    config = SimpleNamespace(mechababs=SimpleNamespace(study_dir=tmp_path / 'study', raw_slot='raw',
+                                                        durable_sibling=tmp_path / 'oak'))
+    monkeypatch.setattr(cli.WorkflowConfig, 'load', lambda path: config)
+    order = []
+    monkeypatch.setattr(publication, 'require_published', lambda *a, **kw: order.append('check'))
+    monkeypatch.setattr(publication, 'publish_index',
+                        lambda value, index, *, group: order.append(('install', index, group)) or {'index': str(index)})
+    index = tmp_path / 'records.sqlite'
+    assert cli.main(['records', 'publish', 'workflow.toml', '--index', str(index), '--group', 'g']) == 0
+    assert order == ['check', ('install', index, 'g')]
