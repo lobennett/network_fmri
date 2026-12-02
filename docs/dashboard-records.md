@@ -73,23 +73,24 @@ uv run --frozen network-fmri publish workflow.toml --group <group> \
 Step 1 reads the source read-only from the Oak study,
 `<durable sibling>/derivatives/fMRIPrep-<name>`, which is also where the index
 inventories and publication audits it. The source must not be registered in the
-study; the campaign stages review registered derivatives. It must be in per-subject ZIP layout (`sub-<id>_*.zip`) or plain
-BIDS layout (`sub-<id>/` with top-level HTML reports). The command never reads the
-campaign plan, never registers the source, and never writes into it. It requires
-a clean working study, runs the campaign's output checks and pinned fmriprepviz,
-then creates `derivatives/fMRIPrep-<name>+review` and
-`derivatives/fmriprepviz-0.1.0-<name>` as new DataLad datasets. It saves both
-before moving them into the study, and then registers both with one study commit;
-nothing else is added to the working study. It refuses existing folders. If the
-checks find issues, it saves and registers only the `+review` dataset, skips
-rendering and exits with code 2.
+study; the campaign stages review registered derivatives. It must be in
+per-subject ZIP layout (`sub-<id>_*.zip`) or plain BIDS layout (`sub-<id>/` with
+top-level HTML reports). The command never reads the campaign plan, never
+registers the source, and never writes into it. It requires a clean working study,
+runs the campaign's output checks and pinned fmriprepviz, then creates
+`derivatives/fMRIPrep-<name>+review` and `derivatives/fmriprepviz-0.1.0-<name>` as
+new DataLad datasets. It saves both before moving them into the study, and then
+registers both with one study commit; nothing else is added to the working study.
+It refuses existing folders. If the checks find issues, it saves and registers
+only the `+review` dataset, skips rendering and exits with code 2.
 
 In step 2 the named sources remain untracked folders in the Oak study.
 `publish` checks only the Oak study's tracked state after pushing, so it completes:
 it applies `--group` permissions to the Oak study's tracked tree and registered
 datasets, including the new companions, then installs the index. Untracked Oak
-folders, such as the named sources, are never re-permissioned. To rebuild only the index later, use `records publish`
-(see [rebuilding the shared index](#rebuilding-the-shared-index)).
+folders, such as the named sources, are never re-permissioned. To rebuild only the
+index later, use `records publish` (see
+[rebuilding the shared index](#rebuilding-the-shared-index)).
 
 Both receipts (`code/network_fmri/fmriprep-evidence.json` and
 `registration-qc.json`) record `review_kind: "named-derivative"`,
@@ -135,8 +136,9 @@ Findings from named reviews also carry `source_project`, `source_key`,
 `source_layout`, `active_campaign: false` and `source_manifest_sha256` in
 `evidence_json`. Their `registration-output` findings add
 `reconstruction_verified`; mark overlays where it is `false`, because their
-ribbon may not match the source's T1w space. Campaign findings are unchanged. Named renders add no
-`fmriprepviz` stage attempts, so campaign attempt numbers and history stay fixed.
+ribbon may not match the source's T1w space. Campaign findings are unchanged.
+Named renders add no `fmriprepviz` stage attempts, so campaign attempt numbers and
+history stay fixed.
 
 Dataset roots are `artifacts` rows with `kind = 'dataset:<key>'` and a
 study-relative `path`. A registered dataset's key is its DataLad id. A named
@@ -147,9 +149,10 @@ source is never registered. It is keyed `<id>@<source_project>`, or
 its HEAD is one of `source_commits`, or else from the review's manifest, where a
 file counts as available only at its recorded size. If the folder is gone or is a
 link, or a Git source has moved to a commit no review recorded, the entry's
-`dataset_key` is null and the source has no root row. The six archives that v3 shares with v2 therefore get
-distinct artifact ids, and every v2 id is unchanged. Publication records archive members
-in `archived_inputs` for ZIP sources only; plain BIDS files are already listed
+`dataset_key` is null and the source has no root row. The six archives that v3
+shares with v2 therefore get distinct artifact ids, and every v2 id is unchanged.
+Publication records archive members in `archived_inputs` for ZIP sources only;
+plain BIDS files are already listed
 individually.
 
 ## Rebuilding the shared index

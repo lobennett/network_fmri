@@ -195,9 +195,10 @@ the unregistered named derivatives below, are allowed. When the Oak study alread
 holds the working study's commit, rebuild only the index with `network-fmri
 records publish workflow.toml --group oak_russpold --index <records.sqlite>`. It
 applies `publish`'s working-study checks, tolerates untracked Oak folders and
-copies nothing
-(see [rebuilding the shared index](dashboard-records.md#rebuilding-the-shared-index)). Scratch remains the
-working copy. Manual scan, surface, and final approvals are still required.
+copies nothing (see
+[rebuilding the shared index](dashboard-records.md#rebuilding-the-shared-index)).
+Scratch remains the working copy. Manual scan, surface, and final approvals are
+still required.
 
 To review another fMRIPrep derivative for the dashboard, run
 `processing review-derivative` in a compute allocation. It hashes every ZIP
@@ -218,14 +219,12 @@ uv run --frozen network-fmri publish workflow.toml --group oak_russpold \
   --index /oak/stanford/groups/russpold/data/network_grant/network-dashboard-v1/records.sqlite
 ```
 
-The source must not be registered in the study. The working study must be clean;
-the command adds and registers only the `+review` and `fmriprepviz-` companions.
 `publish` then copies and shares the companions, pushes the registering commit
-and installs the index. `--group` covers only the Oak study's tracked tree and
-registered datasets, so the sources and other untracked Oak folders keep their
-mode and group. Companions are
-written once and never replaced. The command does not change the campaign, GLM or QA inputs, exports, completion
-checks or approvals.
+and installs the index; untracked Oak folders, including the sources, keep their
+mode and group. Companions are written once and never replaced. The command does
+not change the campaign, GLM or QA inputs, exports, completion checks or approvals.
+Source and working-study requirements and the index contract are in
+[other fMRIPrep derivatives](dashboard-records.md#other-fmriprep-derivatives).
 
 `scripts/run_study.sh workflow.toml [dashboard-index]` initializes the study,
 advances processing to manual review, and publishes before and after processing.
