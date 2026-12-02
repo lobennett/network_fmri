@@ -36,7 +36,8 @@ def build_index(config: WorkflowConfig, output: Path) -> dict[str, object]:
                   if root == study / 'sourcedata' / config.mechababs.raw_slot)
     surface_lineage = tuple(receipt for identity, root in datasets
                             for receipt in collect_surface_lineage(root, identity, raw_id))
-    derivatives, sources = _derivative_roots(study, records.derivatives, datasets)
+    derivatives, sources = _derivative_roots(study, config.mechababs.durable_sibling,
+                                             records.derivatives, datasets)
     inventories += tuple(inventory for _, _, inventory in sources)
     locations = tuple(Artifact("dataset", root.relative_to(study).as_posix(),
                                kind="dataset:" + identity) for identity, root in datasets)
@@ -76,25 +77,31 @@ def build_index(config: WorkflowConfig, output: Path) -> dict[str, object]:
     }
 
 
-def _derivative_roots(study, entries, datasets):
+def _derivative_roots(study, durable, entries, datasets):
     """Key each reviewed fMRIPrep source; add named sources as index roots.
 
     A campaign source keeps its registered key. A named source is unregistered and
-    outside the study (for example a clone of the campaign dataset); it is keyed
-    ``<dataset-id>@<path>`` so it never shares artifact identities with the original,
-    and it is indexed from the root its review read, if that is still a folder.
+    lives in the Oak study (for example a clone of the campaign dataset); it is keyed
+    ``<dataset-id>@<path>`` so it never shares artifact identities with the original.
+    It is indexed where its review read it, only while that folder still holds a
+    commit the review recorded (or, without Git, the review's manifest).
     """
     registered = {root.resolve(): identity for identity, root in datasets}
     result, sources = [], []
     for entry in entries:
         key = None
         if entry['review_kind'] == 'named-derivative':
-            root = Path(entry['source_root'])
+            root = durable / entry['source_project']
             if root.is_dir() and not root.is_symlink():
-                key = entry['source_key']
                 if (root / '.git').exists():
+                    head = subprocess.check_output(('git', 'rev-parse', 'HEAD'), cwd=root, text=True).strip()
+                    if head not in entry['source_commits']:
+                        result.append({**entry, 'dataset_key': None})
+                        continue
+                    key = entry['source_key']
                     inventory = inventory_dataset(root, key)
                 else:
+                    key = entry['source_key']
                     review = next(row['path'] for row in entry['reviews'])
                     inventory = manifest_inventory(root, key, study / review / SOURCE_MANIFEST)
                 sources.append((key, entry['source_project'], inventory))

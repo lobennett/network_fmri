@@ -153,6 +153,8 @@ def directory_members(root, subject):
         raise RuntimeError(f"missing fMRIPrep outputs for sub-{subject}: {base}")
     selected = []
     for path in sorted(root.glob(f"sub-{subject}*.html")):
+        if path.is_symlink():
+            raise ValueError(f"unsafe derivative entry (link): {path.relative_to(root)}")
         if _is_report(path.relative_to(root), subject):
             selected.append(path.relative_to(root))
     for directory, folders, files in os.walk(base, followlinks=False):

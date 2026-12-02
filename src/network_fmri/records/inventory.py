@@ -110,7 +110,9 @@ def manifest_inventory(root: Path, key: str, manifest: Path) -> dict:
         if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != row["path"]:
             raise ValueError("unsafe source manifest path")
         content = "sha256:" + row["sha256"]
+        path = root / relative
+        present = path.is_file() and path.stat().st_size == row["size"]
         artifacts.append({"id": artifact_id(key, row["path"], content), "dataset_id": key,
                           "path": row["path"], "content_id": content, "commit": None, "source_ids": {},
-                          "availability": "available" if (root / relative).is_file() else "unavailable"})
+                          "availability": "available" if present else "unavailable"})
     return {"schema_version": 1, "artifacts": artifacts, "attempts": [], "links": []}

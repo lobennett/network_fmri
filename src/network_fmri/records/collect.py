@@ -113,6 +113,10 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
         entry = _derivative(derivatives, inputs['source_project'], inputs)
         entry['registrations'].append({'path': _relative(path, study).split('/code/', 1)[0],
                                        'status': value['status']})
+        if source:
+            verified = value['reconstruction']['verified'] is True
+            source['reconstruction_verified'] = verified
+            entry['reconstruction_verified'] = verified and entry['reconstruction_verified'] is not False
         for subject in inputs['subjects']:
             if not source:
                 # Named derivatives are not campaign attempts; they must not renumber its history.
@@ -208,12 +212,13 @@ def _derivative(derivatives: dict, project: str, inputs: dict) -> dict:
     named = inputs.get('review_kind') == 'named-derivative'
     entry = derivatives.setdefault(project, {
         'source_project': project, 'review_kind': 'campaign', 'source_key': None,
-        'source_root': None, 'source_layout': 'zip', 'source_dataset_id': None, 'source_commits': [],
+        'source_layout': 'zip', 'source_dataset_id': None, 'source_commits': [],
+        'reconstruction_verified': None,
         'source_manifest_sha256': None, 'reviews': [], 'registrations': [],
     })
     if named:
         entry.update(review_kind='named-derivative', source_key=inputs['source_key'],
-                     source_root=inputs['source_root'], source_layout=inputs['source_layout'],
+                     source_layout=inputs['source_layout'],
                      source_manifest_sha256=inputs['source_manifest']['sha256'])
     entry['source_dataset_id'] = entry['source_dataset_id'] or inputs.get('source_dataset_id')
     if inputs.get('source_commit'):

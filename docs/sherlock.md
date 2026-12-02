@@ -189,22 +189,22 @@ network-fmri publish workflow.toml --group oak_russpold --index /oak/stanford/gr
 
 Publication copies committed raw and derivative datasets, retains their DataLad
 identities, and refuses a working study with uncommitted or untracked changes and
-dirty or divergent destinations. After pushing, its final check also refuses
-untracked folders in the Oak study, such as the unregistered named derivatives
-below; it then stops before applying `--group` permissions or building the index.
-When the Oak study already holds the working study's commit, rebuild only the
-index with `network-fmri records publish workflow.toml --group oak_russpold
---index <records.sqlite>`. It applies `publish`'s working-study checks, tolerates
-untracked Oak folders and copies nothing
+dirty or divergent destinations. After pushing, it checks the Oak study's
+tracked files, identity, commit and subdatasets; untracked Oak folders, such as
+the unregistered named derivatives below, are allowed. When the Oak study already
+holds the working study's commit, rebuild only the index with `network-fmri
+records publish workflow.toml --group oak_russpold --index <records.sqlite>`. It
+applies `publish`'s working-study checks, tolerates untracked Oak folders and
+copies nothing
 (see [rebuilding the shared index](dashboard-records.md#rebuilding-the-shared-index)). Scratch remains the
 working copy. Manual scan, surface, and final approvals are still required.
 
 To review another fMRIPrep derivative for the dashboard, run
 `processing review-derivative` in a compute allocation. It hashes every ZIP
 archive, or every file it reads in a plain BIDS layout, and renders one fmriprepviz
-viewer per subject, so it is not login-node work. It reads the source in place, by
-default from `derivatives/<name>` in the Oak study, and never copies or registers
-it; missing annex content is an error, not a `datalad get`.
+viewer per subject, so it is not login-node work. It reads the source read-only
+from `derivatives/<name>` in the Oak study and never copies or registers it;
+missing annex content is an error, not a `datalad get`.
 
 ```bash
 uv run --frozen network-fmri processing review-derivative workflow.toml \
@@ -214,20 +214,15 @@ uv run --frozen network-fmri processing review-derivative workflow.toml \
   --source fMRIPrep-26.0.0.dev145+full+discovery-coreg-session \
   --surface-evidence FreeSurfer-8.2.0+network-v2+review \
   --subject s03 --subject s10 --subject s19 --subject s29 --subject s43
-uv run --frozen network-fmri publish workflow.toml --group oak_russpold
-uv run --frozen network-fmri records publish workflow.toml --group oak_russpold \
+uv run --frozen network-fmri publish workflow.toml --group oak_russpold \
   --index /oak/stanford/groups/russpold/data/network_grant/network-dashboard-v1/records.sqlite
 ```
 
-The source must not be registered in the study, and `--source-root` may name it
-anywhere outside the working study. The working study must be clean; the command
-adds and registers only the `+review` and `fmriprepviz-` companions. While the
-sources sit untracked in the Oak study, `publish` copies the companions and pushes
-the registering commit, then stops at its final check as described above;
-`records publish` then installs the index. Companions are written once and never
-replaced, so pilot one subject with `--pilot-subject`, a copied TOML whose study
-path is a separate pilot study, and `--source-root` set to the Oak source.
-The command does not change the campaign, GLM or QA inputs, exports, completion
+The source must not be registered in the study. The working study must be clean;
+the command adds and registers only the `+review` and `fmriprepviz-` companions.
+`publish` then copies and shares the companions, pushes the registering commit
+and installs the index, leaving the sources untracked on Oak. Companions are
+written once and never replaced. The command does not change the campaign, GLM or QA inputs, exports, completion
 checks or approvals.
 
 `scripts/run_study.sh workflow.toml [dashboard-index]` initializes the study,

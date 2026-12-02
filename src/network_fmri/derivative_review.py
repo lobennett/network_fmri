@@ -3,8 +3,8 @@
 The campaign stages (``prepare_fmriprep_review`` and ``prepare_registration_qc``)
 review only the configured MechaBABS campaign. This module applies the same
 output checks and fmriprepviz rendering to an unregistered fMRIPrep derivative
-outside the working study, by default its Oak copy, in per-subject ZIP or plain
-BIDS layout. It never reads or changes the campaign plan, never writes into the
+in the Oak study, ``<durable sibling>/derivatives/<name>``, in per-subject ZIP or
+plain BIDS layout. It never reads or changes the campaign plan, never writes into the
 source, and adds only the two companions to the working study.
 """
 from __future__ import annotations
@@ -68,14 +68,11 @@ def _folder(path: Path) -> Path:
     return path.resolve()
 
 
-def _source_root(config, study: Path, project: str, source_root, runner) -> Path:
-    """The unregistered source, read where it lives (default: the Oak study's copy)."""
+def _source_root(config, study: Path, project: str, runner) -> Path:
+    """The unregistered source, read where publication audits it: the Oak study's copy."""
     if _git(study, "ls-tree", "HEAD", "--", project, runner=runner):
         raise RuntimeError(f"{project} is registered in the study; the campaign stages review it")
-    source = _folder(Path(source_root) if source_root else config.mechababs.durable_sibling / project)
-    if source.is_relative_to(study):
-        raise RuntimeError(f"the source must be outside the working study: {source}")
-    return source
+    return _folder(config.mechababs.durable_sibling / project)
 
 
 def _pin(source: Path, commit: str, relative: str, runner) -> str | None:
@@ -175,10 +172,10 @@ def _create(staging: Path, runner) -> str:
 
 
 def review_derivative(config, name: str, *, surface_evidence: str, subjects=None,
-                      source_root=None, runner=subprocess.run) -> dict:
+                      runner=subprocess.run) -> dict:
     """Create ``<name>+review`` and ``fmriprepviz-<version>-<suffix>`` in the study.
 
-    The source is read from ``source_root``, by default ``<Oak study>/<project>``.
+    The source is read from ``<durable sibling>/<project>``.
     Both outputs are new DataLad datasets registered in the study. Existing folders
     are never reused. Output checks that report issues skip rendering, as in the
     campaign handoff.
@@ -188,7 +185,7 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
     study = config.mechababs.study_dir.resolve()
     _require_dataset(study, runner=runner)
     project = _project(name, "fMRIPrep-")
-    source = _source_root(config, study, project, source_root, runner)
+    source = _source_root(config, study, project, runner)
     review, registration = companion_paths(study, project)
     for destination in (review, registration):
         if destination.exists() or destination.is_symlink():
@@ -207,7 +204,7 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
     if info["raw_pin"] is not None and info["raw_pin"] != raw_commit:
         raise RuntimeError("derivative inputs differ from the current raw dataset")
     reconstruction = (
-        _reconstruction_proof(source, info["commit"], study, surface_receipt, runner)
+        {"verified": True, **_reconstruction_proof(source, info["commit"], study, surface_receipt, runner)}
         if info["freesurfer_pin"] is not None
         else {"verified": False, "reason": "source records no FreeSurfer input pin"}
     )
@@ -226,7 +223,6 @@ def review_derivative(config, name: str, *, surface_evidence: str, subjects=None
         "review_kind": REVIEW_KIND,
         "active_campaign": False,
         "source_project": project,
-        "source_root": str(source),
         "source_layout": info["layout"],
         "source_key": info["key"],
         "source_dataset_id": info["dataset_id"],

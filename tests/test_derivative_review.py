@@ -1,4 +1,5 @@
 """Named fMRIPrep derivatives get review companions without becoming the campaign."""
+from contextlib import closing
 import gzip
 import hashlib
 import json
@@ -191,7 +192,7 @@ def test_zip_clone_review_records_source_and_never_touches_it(study):
     inputs = receipt['inputs']
     assert inputs['active_campaign'] is False and inputs['review_kind'] == 'named-derivative'
     assert inputs['source_project'] == CLONE and inputs['source_commit'] == git(clone, 'rev-parse', 'HEAD')
-    assert inputs['source_key'] == f'{SOURCE_ID}@{CLONE}' and inputs['source_root'] == str(clone.resolve())
+    assert inputs['source_key'] == f'{SOURCE_ID}@{CLONE}'
     assert inputs['source_raw_commit'] == inputs['raw_commit']
     assert receipt['software']['network_fmri'] and receipt['software']['nibabel']
     assert receipt['status'] == 'success' and receipt['subjects'][0]['issues'] == []
@@ -260,30 +261,14 @@ def test_sources_inside_or_registered_in_the_working_study_are_refused(study):
     from network_fmri.derivative_review import review_derivative
     config, runner = study
     root = config.mechababs.study_dir
-    with pytest.raises(RuntimeError, match='outside the working study'):
-        review_derivative(config, CLONE, surface_evidence=SURFACE, source_root=root / CAMPAIGN, runner=runner)
     shutil.copytree(config.mechababs.durable_sibling / CLONE, root / CLONE, symlinks=True)
     with pytest.raises(RuntimeError, match='dirty'):
         review_derivative(config, CLONE, surface_evidence=SURFACE, runner=runner)
     shutil.rmtree(root / CLONE)
     with pytest.raises(RuntimeError, match='registered in the study'):
-        review_derivative(config, CAMPAIGN, surface_evidence=SURFACE,
-                          source_root=config.mechababs.durable_sibling / CLONE, runner=runner)
+        review_derivative(config, CAMPAIGN, surface_evidence=SURFACE, runner=runner)
     assert not list((root / 'derivatives').glob('fMRIPrep-*+review')) + list((root / 'derivatives').glob('fmriprepviz-*'))
     assert untracked(root) == ''
-
-
-def test_an_explicit_source_root_is_read_in_place(study, tmp_path):
-    from network_fmri.derivative_review import review_derivative
-    from network_fmri.fmriprep_evidence import RECEIPT
-    config, runner = study
-    elsewhere = tmp_path / 'elsewhere/run'
-    elsewhere.parent.mkdir()
-    (config.mechababs.durable_sibling / PLAIN).rename(elsewhere)
-    result = review_derivative(config, PLAIN, surface_evidence=SURFACE, source_root=elsewhere, runner=runner)
-    inputs = json.loads((Path(result['review']) / RECEIPT).read_text())['inputs']
-    assert inputs['source_project'] == PLAIN and inputs['source_root'] == str(elsewhere.resolve())
-    assert inputs['source_key'] == f'unversioned@{PLAIN}'
 
 
 def test_a_failed_save_leaves_no_companion_and_can_be_retried(study):
@@ -315,6 +300,17 @@ def test_source_with_another_raw_pin_is_refused(study):
     with pytest.raises(RuntimeError, match='raw dataset'):
         review_derivative(config, CLONE, surface_evidence=SURFACE, runner=runner)
     assert not list((config.mechababs.study_dir / 'derivatives').glob('*network-v3+review'))
+
+
+def test_plain_report_links_are_refused(study):
+    from network_fmri.derivative_review import review_derivative
+    config, runner = study
+    plain = config.mechababs.durable_sibling / PLAIN
+    (plain / 'sub-s03_anat.html').unlink()
+    (plain / 'sub-s03_anat.html').symlink_to(plain / 'dataset_description.json')
+    with pytest.raises(ValueError, match='link'):
+        review_derivative(config, PLAIN, surface_evidence=SURFACE, runner=runner)
+    assert not list((config.mechababs.study_dir / 'derivatives').glob('fMRIPrep-*+review'))
 
 
 def test_plain_derivative_links_are_refused(study):
@@ -409,6 +405,8 @@ def test_rebuild_keeps_every_campaign_record_and_separates_the_clone(study, tmp_
                                  (f'{SOURCE_ID}@{CLONE}',)).fetchall()
         findings = [json.loads(value) for value, in db.execute(
             "SELECT evidence_json FROM findings WHERE finding_type='fmriprep-output-check'")]
+        registrations = [json.loads(value) for value, in db.execute(
+            "SELECT evidence_json FROM findings WHERE finding_type='registration-output'")]
         viz_attempts = db.execute("SELECT COUNT(*) FROM stage_attempts WHERE stage='fmriprepviz'").fetchone()[0]
     assert derivatives[CAMPAIGN]['active'] is True and derivatives[CAMPAIGN]['dataset_key'] == SOURCE_ID
     assert derivatives[CAMPAIGN]['review_kind'] == 'campaign'
@@ -423,6 +421,12 @@ def test_rebuild_keeps_every_campaign_record_and_separates_the_clone(study, tmp_
     assert ('sub-s03_fMRIPrep-25.2.7-rc1+full.zip',) in clone_files
     assert {f.get('source_project') for f in findings} == {None, CLONE, PLAIN}
     assert all(f['active_campaign'] is False for f in findings if 'source_project' in f)
+    # The clone pins the reviewed FreeSurfer reconstruction; the plain run records no pin.
+    assert derivatives[CLONE]['reconstruction_verified'] is True
+    assert derivatives[PLAIN]['reconstruction_verified'] is False
+    assert derivatives[CAMPAIGN]['reconstruction_verified'] is None
+    assert {(f.get('source_project'), f.get('reconstruction_verified')) for f in registrations} == {
+        (CAMPAIGN, None), (CLONE, True), (PLAIN, False)}
     assert viz_attempts == 2  # The campaign render and its saved job; named renders add none.
 
 
@@ -438,6 +442,38 @@ def test_a_source_that_is_gone_is_not_reported_as_indexed(study, tmp_path, monke
         roots = dict(db.execute("SELECT path,kind FROM artifacts WHERE kind LIKE 'dataset:%'"))
     assert derivatives[CLONE]['dataset_key'] is None and derivatives[CLONE]['source_key'] == f'{SOURCE_ID}@{CLONE}'
     assert CLONE not in roots and f'dataset:{SOURCE_ID}@{CLONE}' not in roots.values()
+
+
+def test_a_source_with_unreviewed_commits_is_not_indexed(study, tmp_path, monkeypatch):
+    from network_fmri.derivative_review import review_derivative
+    from network_fmri.records.publication import add_publication_records
+    config, runner = study
+    oak = config.mechababs.durable_sibling
+    review_derivative(config, CLONE, surface_evidence=SURFACE, runner=runner)
+    git(oak / CLONE, 'commit', '--allow-empty', '-qm', 'another seed rerun')
+    output = index(config, tmp_path / 'index.sqlite', monkeypatch)['output']
+    with sqlite3.connect(output) as db:
+        add_publication_records(db, oak)  # Must not stop the shared rebuild.
+        derivatives = {row['source_project']: row for row in json.loads(
+            db.execute("SELECT value FROM metadata WHERE key='fmriprep_derivatives'").fetchone()[0])}
+        roots = dict(db.execute("SELECT path,kind FROM artifacts WHERE kind LIKE 'dataset:%'"))
+    assert derivatives[CLONE]['dataset_key'] is None and CLONE not in roots
+
+
+def test_a_rewritten_plain_file_is_not_reported_available(study, tmp_path, monkeypatch):
+    from network_fmri.derivative_review import review_derivative
+    config, runner = study
+    plain = config.mechababs.durable_sibling / PLAIN
+    review_derivative(config, PLAIN, surface_evidence=SURFACE, runner=runner)
+    (plain / 'sub-s03_anat.html').write_bytes(b'<html>a different report</html>')
+    output = index(config, tmp_path / 'index.sqlite', monkeypatch)['output']
+    with sqlite3.connect(output) as db:
+        availability = dict(db.execute(
+            "SELECT a.path, o.availability FROM artifact_versions a JOIN artifact_observations o "
+            "ON o.artifact_id=a.id WHERE a.dataset_id=? AND o.availability IN ('available','unavailable')",
+            (f'unversioned@{PLAIN}',)))
+    assert availability['sub-s03_anat.html'] == 'unavailable'
+    assert availability['sub-s03_ses-01_func.html'] == 'available'
 
 
 def test_publication_audit_skips_plain_outputs_and_keeps_provenance_keys(study, tmp_path, monkeypatch):
@@ -464,11 +500,8 @@ def test_publication_audit_skips_plain_outputs_and_keeps_provenance_keys(study, 
     assert archived == [(f'{SOURCE_ID}@{CLONE}', 'archived')]
 
 
-def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, monkeypatch):
-    import network_fmri.publication as publication
-    config, runner = study
-    root = config.mechababs.study_dir
-    oak = config.mechababs.durable_sibling  # Already holds the untracked named sources.
+def mirror_to_oak(root, oak, tmp_path):
+    """Make the Oak folder, which holds the untracked named sources, a copy of the study."""
     decisions = root / 'code/network_fmri/scan_decisions.tsv'
     decisions.parent.mkdir(parents=True)
     decisions.write_text('subject\tsession\ttask\trun\tdecision\treviewer\n')
@@ -480,6 +513,43 @@ def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, m
     for relative in ('sourcedata/raw', CAMPAIGN, SURFACE, 'derivatives/FreeSurfer-8.2.0+network-v2'):
         shutil.rmtree(oak / relative, ignore_errors=True)
         git(tmp_path, 'clone', '-q', str(root / relative), str(oak / relative))
+    return decisions
+
+
+def test_publication_allows_untracked_oak_folders_but_not_tracked_edits(study, tmp_path, monkeypatch):
+    import network_fmri.publication as publication
+    config, _ = study
+    root, oak = config.mechababs.study_dir, config.mechababs.durable_sibling
+    mirror_to_oak(root, oak, tmp_path)
+    git(root, 'remote', 'add', 'oak', str(oak))
+    monkeypatch.setattr(publication, 'publish_dataset', lambda source, target, runner: git(source, 'rev-parse', 'HEAD'))
+    monkeypatch.setattr(publication, 'publish_behavioral_inputs', lambda *a, **kw: {})
+    def runner(command, **kwargs):
+        command = tuple(map(str, command))
+        if command[:2] == ('datalad', 'save'):
+            git(root, 'add', '.gitmodules')
+            git(root, 'commit', '-qm', 'register durable datasets')
+            return SimpleNamespace(returncode=0, stdout='')
+        if command[:2] == ('datalad', 'push'):
+            git(oak, 'fetch', '-q', str(root), 'HEAD')
+            git(oak, 'checkout', '-q', 'FETCH_HEAD')
+            return SimpleNamespace(returncode=0, stdout='')
+        assert command[0] == 'git', command
+        return subprocess.run(command, **kwargs)
+    assert (oak / CLONE).is_dir() and (oak / PLAIN).is_dir()
+    result = publication.publish_study(config, runner=runner)
+    assert result['study_commit'] == git(oak, 'rev-parse', 'HEAD') == git(root, 'rev-parse', 'HEAD')
+    (oak / 'code/network_fmri/scan_decisions.tsv').write_text('edited on Oak\n')
+    with pytest.raises(RuntimeError, match='uncommitted changes after publication'):
+        publication.publish_study(config, runner=runner)
+
+
+def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, monkeypatch):
+    import network_fmri.publication as publication
+    config, runner = study
+    root = config.mechababs.study_dir
+    oak = config.mechababs.durable_sibling  # Already holds the untracked named sources.
+    decisions = mirror_to_oak(root, oak, tmp_path)
     assert publication.require_published(root, oak, raw_slot='raw') == git(root, 'rev-parse', 'HEAD')
     # The index is built from the working study, so it must be exactly what Oak holds.
     orphan = root / (CLONE + '+review')
@@ -504,13 +574,13 @@ def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, m
         publication.require_published(root, oak, raw_slot='raw')
 
     monkeypatch.setattr('network_fmri.records.publication.add_publication_records', lambda db, study: None)
-    build = []
+    unaudited = []
     def fake_build(config, cache):
-        build.append(cache)
         cache.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(cache) as db:
+        with closing(sqlite3.connect(cache)) as db, db:
             db.execute('CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
             db.execute("INSERT INTO metadata VALUES ('built_at','2026-12-02T00:00:00+00:00')")
+        unaudited.append(cache.read_bytes())
         return {}
     monkeypatch.setattr('network_fmri.records.build_index', fake_build)
     built = SimpleNamespace(mechababs=SimpleNamespace(study_dir=root, durable_sibling=oak))
@@ -521,5 +591,4 @@ def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, m
     with sqlite3.connect(shared) as db:
         metadata = dict(db.execute('SELECT key,value FROM metadata'))
     assert metadata['source_index_built_at'] == '2026-12-02T00:00:00+00:00'
-    assert len(metadata['source_index_sha256']) == 64
-    assert (shared.parent / '.publication.lock').exists()
+    assert metadata['source_index_sha256'] == hashlib.sha256(unaudited[0]).hexdigest()

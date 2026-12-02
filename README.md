@@ -38,7 +38,7 @@ passing checks do not replace visual review.
 
 `processing review-derivative` runs the same checks and fmriprepviz on another,
 unregistered fMRIPrep derivative, in ZIP or plain BIDS layout, without making it
-the campaign. It reads the source in place, by default from the Oak study's
+the campaign. It reads the source read-only from the Oak study's
 `derivatives/`, and registers new `<name>+review` and `fmriprepviz-0.1.0-<name>`
 datasets in the working study whose receipts name the source. `records publish`
 rebuilds the shared dashboard index from a clean working study and audits it

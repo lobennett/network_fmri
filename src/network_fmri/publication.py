@@ -139,7 +139,7 @@ def publish_study(config,*,index=None,group=None,runner=subprocess.run):
     revision=_git(study,'rev-parse','HEAD',runner=runner)
     if _identity(study,runner)!=_identity(destination,runner) or _git(destination,'rev-parse','HEAD',runner=runner)!=revision:
         raise RuntimeError('Oak study did not reach the published revision')
-    if _git(destination,'status','--porcelain','--untracked-files=normal',runner=runner):
+    if _git(destination,'status','--porcelain','--untracked-files=no',runner=runner):
         raise RuntimeError('Oak study has uncommitted changes after publication')
     if group:
         share_permissions(destination,group)
