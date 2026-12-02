@@ -1,11 +1,14 @@
 """Named fMRIPrep derivatives get review companions without becoming the campaign."""
 from contextlib import closing
+import grp
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import subprocess
 from types import SimpleNamespace
 import uuid
@@ -537,8 +540,19 @@ def test_publication_allows_untracked_oak_folders_but_not_tracked_edits(study, t
         assert command[0] == 'git', command
         return subprocess.run(command, **kwargs)
     assert (oak / CLONE).is_dir() and (oak / PLAIN).is_dir()
-    result = publication.publish_study(config, runner=runner)
+    # The named sources and other people's folders are untracked; publish owns only the study.
+    untracked = [oak / PLAIN / 'sub-s03_anat.html', oak / 'derivatives/FastSurfer/notes.txt']
+    untracked[1].parent.mkdir()
+    untracked[1].write_text('collaborator')
+    registered = oak / SURFACE / 'subjects/sub-s03/mri/ribbon.mgz'
+    for path in untracked + [registered]:
+        path.chmod(0o604)
+    before = {path: path.stat() for path in untracked}
+    result = publication.publish_study(config, runner=runner, group=grp.getgrgid(os.getgid()).gr_name)
     assert result['study_commit'] == git(oak, 'rev-parse', 'HEAD') == git(root, 'rev-parse', 'HEAD')
+    for path, info in before.items():
+        assert (path.stat().st_mode, path.stat().st_gid) == (info.st_mode, info.st_gid), path
+    assert stat.S_IMODE(registered.stat().st_mode) == 0o640
     (oak / 'code/network_fmri/scan_decisions.tsv').write_text('edited on Oak\n')
     with pytest.raises(RuntimeError, match='uncommitted changes after publication'):
         publication.publish_study(config, runner=runner)

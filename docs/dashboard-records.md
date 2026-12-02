@@ -86,8 +86,9 @@ rendering and exits with code 2.
 
 In step 2 the named sources remain untracked folders in the Oak study.
 `publish` checks only the Oak study's tracked state after pushing, so it completes:
-it applies `--group` permissions to the Oak study, including the new companions,
-then installs the index. To rebuild only the index later, use `records publish`
+it applies `--group` permissions to the Oak study's tracked tree and registered
+datasets, including the new companions, then installs the index. Untracked Oak
+folders, such as the named sources, are never re-permissioned. To rebuild only the index later, use `records publish`
 (see [rebuilding the shared index](#rebuilding-the-shared-index)).
 
 Both receipts (`code/network_fmri/fmriprep-evidence.json` and

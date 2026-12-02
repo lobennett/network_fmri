@@ -221,7 +221,9 @@ uv run --frozen network-fmri publish workflow.toml --group oak_russpold \
 The source must not be registered in the study. The working study must be clean;
 the command adds and registers only the `+review` and `fmriprepviz-` companions.
 `publish` then copies and shares the companions, pushes the registering commit
-and installs the index, leaving the sources untracked on Oak. Companions are
+and installs the index. `--group` covers only the Oak study's tracked tree and
+registered datasets, so the sources and other untracked Oak folders keep their
+mode and group. Companions are
 written once and never replaced. The command does not change the campaign, GLM or QA inputs, exports, completion
 checks or approvals.
 

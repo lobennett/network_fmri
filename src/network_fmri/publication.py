@@ -21,13 +21,15 @@ def _identity(root,runner):
     return _git(root,'config','--file','.datalad/config','--get','datalad.dataset.id',runner=runner)
 
 
-def share_permissions(root, group):
+def share_permissions(root, group, *, skip=()):
     """Apply group access only where needed; never follow dataset symlinks.
 
     Collaborators may own Git files that already have the correct permissions.
     Changing those unnecessarily fails even though the dataset is shared.
-    Permission errors for required changes remain fatal.
+    Permission errors for required changes remain fatal. Paths in ``skip``
+    (relative to ``root``) and everything below them are left unchanged.
     """
+    skip = {Path(root) / relative for relative in skip}
     gid = grp.getgrnam(group).gr_gid
     def update(path):
         info = path.lstat()
@@ -46,8 +48,10 @@ def share_permissions(root, group):
     def fail(error):
         raise error
     for directory, folders, files in os.walk(root, onerror=fail, followlinks=False):
+        folders[:] = [name for name in folders if Path(directory) / name not in skip]
         for name in folders + files:
-            update(Path(directory) / name)
+            if Path(directory) / name not in skip:
+                update(Path(directory) / name)
 
 
 def publish_dataset(source,target,*,runner=subprocess.run):
@@ -142,7 +146,8 @@ def publish_study(config,*,index=None,group=None,runner=subprocess.run):
     if _git(destination,'status','--porcelain','--untracked-files=no',runner=runner):
         raise RuntimeError('Oak study has uncommitted changes after publication')
     if group:
-        share_permissions(destination,group)
+        untracked=_git(destination,'ls-files','-z','--others','--directory',runner=runner).split('\0')
+        share_permissions(destination,group,skip=[path.rstrip('/') for path in untracked if path])
     if index:
         publish_index(config, index, group=group, runner=runner)
     return {'study':str(destination),'study_commit':revision,'datasets':published}
