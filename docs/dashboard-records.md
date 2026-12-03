@@ -102,7 +102,10 @@ software versions, and `source_manifest`. The manifest,
 SHA256 and size of every source file the review read. A source with a
 `sourcedata/raw` pin must match the study's raw commit. A
 `sourcedata/FreeSurfer-8.2.0` pin must match the reviewed reconstruction;
-the receipt then records `reconstruction.verified: true`. Without one, it still
+the receipt then records `reconstruction.verified: true`. If the surface
+receipt's `source_project` is now a compatibility symlink, its target must stay in
+the study, be registered, and match the receipt's dataset id and commit; the proof
+then adds `named_project` and `resolved_project`. Without one, it still
 renders and records `reconstruction.verified: false`: the ribbon is not proven to
 be the reconstruction fMRIPrep used.
 

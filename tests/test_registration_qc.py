@@ -216,3 +216,61 @@ def test_merged_surface_commit_requires_identical_tracked_content(project, chang
         assert proof['reviewed_commit'] == reviewed
         assert proof['tree'] == git(reconstruction, 'rev-parse', used + '^{tree}')
         assert prepare_registration_qc(config, runner=runner) == target
+
+
+def _name_symlink(study, target, receipt_changes=()):
+    """Rename the reconstruction like the network-v1 to v2 campaign rename did."""
+    link = study / 'derivatives/FreeSurfer-8.2.0+pilot-old'
+    link.symlink_to(target)
+    surface = study / 'derivatives/FreeSurfer-8.2.0+pilot+review'
+    path = surface / 'code/network_fmri/surface-evidence.json'
+    receipt = json.loads(path.read_text())
+    receipt.update(source_project=link.relative_to(study).as_posix(), **dict(receipt_changes))
+    path.write_text(json.dumps(receipt))
+    save(surface)
+    save(study)
+
+
+def test_receipt_naming_compatibility_symlink_verifies_registered_target(project):
+    from network_fmri.registration_qc import prepare_registration_qc, RECEIPT
+    config, stage, runner = project
+    study = config.mechababs.study_dir
+    _name_symlink(study, 'FreeSurfer-8.2.0+pilot')
+    target = prepare_registration_qc(config, runner=runner)
+    proof = json.loads((target / RECEIPT).read_text())['reconstruction']
+    assert proof['named_project'] == 'derivatives/FreeSurfer-8.2.0+pilot-old'
+    assert proof['resolved_project'] == 'derivatives/FreeSurfer-8.2.0+pilot'
+
+
+def test_compatibility_symlink_leaving_study_is_refused(project, tmp_path):
+    from network_fmri.registration_qc import prepare_registration_qc
+    config, stage, runner = project
+    study = config.mechababs.study_dir
+    outside = tmp_path / 'outside'
+    init(outside, 'reconstruction')
+    _name_symlink(study, outside)
+    with pytest.raises(RuntimeError, match='leaves the study'):
+        prepare_registration_qc(config, runner=runner)
+
+
+@pytest.mark.parametrize('field', ['source_dataset_id', 'source_dataset_commit'])
+def test_compatibility_symlink_to_other_dataset_is_refused(project, field):
+    from network_fmri.registration_qc import prepare_registration_qc
+    config, stage, runner = project
+    study = config.mechababs.study_dir
+    _name_symlink(study, 'FreeSurfer-8.2.0+pilot', {field: 'c' * 40})
+    with pytest.raises(RuntimeError, match='identity or commit changed'):
+        prepare_registration_qc(config, runner=runner)
+
+
+def test_compatibility_symlink_to_unregistered_dataset_is_refused(project):
+    from network_fmri.registration_qc import prepare_registration_qc
+    config, stage, runner = project
+    study = config.mechababs.study_dir
+    other = study / 'derivatives/unregistered'
+    init(other, 'reconstruction')
+    save(other)
+    _name_symlink(study, 'unregistered')
+    git(other, 'commit', '--allow-empty', '-qm', 'not pinned by the study')
+    with pytest.raises(RuntimeError, match='not registered'):
+        prepare_registration_qc(config, runner=runner)

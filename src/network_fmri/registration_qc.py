@@ -107,9 +107,14 @@ def _registered(root, study, runner):
 def _reconstruction_proof(source, commit, study, receipt, runner):
     """BABS may add a merge commit without changing any reconstruction files."""
     used = _gitlink(source, commit, 'sourcedata/FreeSurfer-8.2.0', runner=runner)
-    root = study / receipt['source_project']
-    if not root.resolve().is_relative_to(study):
+    named = study / receipt['source_project']
+    root = named.resolve()
+    if not root.is_relative_to(study):
         raise RuntimeError('reconstruction source leaves the study')
+    if not named.is_symlink():
+        root = named
+    # A campaign rename can leave the receipt naming a compatibility symlink; the target
+    # must itself be registered and match the receipt's identity and commit.
     identity, reviewed = _registered(root, study, runner)
     if identity != receipt['source_dataset_id'] or reviewed != receipt['source_dataset_commit']:
         raise RuntimeError('reviewed reconstruction identity or commit changed')
@@ -120,8 +125,12 @@ def _reconstruction_proof(source, commit, study, receipt, runner):
         raise RuntimeError('cannot verify the reconstruction used by fMRIPrep') from error
     if used_tree != reviewed_tree:
         raise RuntimeError('reviewed ribbon does not match the reconstruction used by fMRIPrep')
-    return {'dataset_id': identity, 'fmriprep_input_commit': used,
-            'reviewed_commit': reviewed, 'tree': used_tree}
+    proof = {'dataset_id': identity, 'fmriprep_input_commit': used,
+             'reviewed_commit': reviewed, 'tree': used_tree}
+    if root != named:
+        proof.update(named_project=receipt['source_project'],
+                     resolved_project=root.relative_to(study).as_posix())
+    return proof
 
 
 def prepare_registration_qc(config, *, runner=subprocess.run) -> Path:
