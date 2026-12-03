@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -93,3 +94,25 @@ def study_datasets(study: Path):
                 continue
             if header.startswith((b"160000 ", b"120000 ")) and (root / path).is_dir():
                 pending.append(root / path)
+
+
+SOURCE_MANIFEST = "code/network_fmri/source-manifest.json"
+
+
+def manifest_inventory(root: Path, key: str, manifest: Path) -> dict:
+    """Inventory an unversioned source from the checksum manifest its review recorded."""
+    value = json.loads(manifest.read_text())
+    if value.get("schema_version") != 1:
+        raise ValueError(f"unsupported source manifest: {manifest}")
+    artifacts = []
+    for row in value["files"]:
+        relative = Path(row["path"])
+        if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != row["path"]:
+            raise ValueError("unsafe source manifest path")
+        content = "sha256:" + row["sha256"]
+        path = root / relative
+        present = path.is_file() and path.stat().st_size == row["size"]
+        artifacts.append({"id": artifact_id(key, row["path"], content), "dataset_id": key,
+                          "path": row["path"], "content_id": content, "commit": None, "source_ids": {},
+                          "availability": "available" if present else "unavailable"})
+    return {"schema_version": 1, "artifacts": artifacts, "attempts": [], "links": []}

@@ -75,7 +75,11 @@ def add_publication_records(db, study):
         db.execute('INSERT INTO artifact_locations VALUES (?,?,?)', (identity,None,'available' if present else 'unavailable'))
     manifest = study/'code/network_fmri/publication/file-locations.json'
     if manifest.is_file():
-        for identity,record in json.loads(manifest.read_text()).items():
+        manifest_bytes = manifest.read_bytes()
+        # The manifest is the committed record of recovered historical file locations.
+        db.execute("INSERT OR REPLACE INTO metadata VALUES ('publication_manifest_sha256',?)",
+                   (hashlib.sha256(manifest_bytes).hexdigest(),))
+        for identity,record in json.loads(manifest_bytes).items():
             original = db.execute('SELECT dataset_id,path,content_id FROM artifact_versions WHERE id=?',(identity,)).fetchone()
             if original is None or tuple(original) != tuple(record[k] for k in ('dataset_id','path','content_id')):
                 raise ValueError(f'Historical identity differs: {identity}')
@@ -84,12 +88,20 @@ def add_publication_records(db, study):
                 raise ValueError('Invalid historical location')
             db.execute('INSERT OR REPLACE INTO artifact_locations VALUES (?,?,?)',
                        (identity,str(location),'available' if (study/location).is_file() else 'unavailable'))
+    audit = study/'code/network_fmri/publication/availability-audit.json'
+    recovery = json.loads(audit.read_text()).get('fieldmap_sidecar_recovery') if audit.is_file() else None
+    if recovery:
+        db.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)",
+                       [('historical_sidecars_recovered', str(recovery['count'])),
+                        ('sidecar_recovery_base', recovery['base'])])
     db.execute('DELETE FROM archived_inputs')
     inventoried = {}
     for evidence_path,evidence_json in db.execute("SELECT evidence_path,evidence_json FROM findings WHERE finding_type='fmriprep-output-check'"):
         evidence = json.loads(evidence_json)
+        if evidence.get('source_layout', 'zip') != 'zip':
+            continue  # Plain BIDS outputs are files, recorded by the review's checksum manifest.
         review = evidence_path.split('/code/',1)[0]
-        source = study / review.removesuffix('+review')
+        source = study / evidence.get('source_project', review.removesuffix('+review'))
         dataset = next((key for key,root in roots.items() if root==source),None)
         if dataset is None:
             continue

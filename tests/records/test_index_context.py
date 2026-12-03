@@ -8,7 +8,7 @@ from tests.records.test_database import records
 def test_index_keeps_expected_subjects_not_just_ingested_entities(tmp_path,monkeypatch):
     import network_fmri.records as module
     study=tmp_path/'study';raw=study/'sourcedata/raw';raw.mkdir(parents=True)
-    config=SimpleNamespace(subjects=('s03','s10'),mechababs=SimpleNamespace(study_dir=study,raw_slot='raw'))
+    config=SimpleNamespace(subjects=('s03','s10'),mechababs=SimpleNamespace(study_dir=study,durable_sibling=tmp_path/'oak',raw_slot='raw'))
     monkeypatch.setattr(module,'collect_study',lambda *a,**kw: records())
     monkeypatch.setattr(module,'study_datasets',lambda *a:[('raw',raw)])
     monkeypatch.setattr(module,'inventory_dataset',lambda *a:{'artifacts':[],'attempts':[],'links':[]})

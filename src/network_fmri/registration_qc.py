@@ -54,6 +54,48 @@ def extract_boldrefs(archive: Path, subject: str, target: Path) -> list[dict]:
     return sorted(records, key=lambda row: row['path'])
 
 
+def extract_directory_boldrefs(root: Path, subject: str, target: Path) -> list[dict]:
+    """Copy native-space references from a plain BIDS derivative without modifying it."""
+    from network_fmri.fmriprep_evidence import directory_members
+    selected = [relative for relative, _ in directory_members(root, subject)
+                if relative.name.endswith('_space-T1w_boldref.nii.gz') and relative.parts[-2] == 'func'
+                and relative.name.startswith(f'sub-{subject}_')]
+    if not selected:
+        raise RuntimeError(f'expected T1w BOLD references for sub-{subject}')
+    records = []
+    for relative in selected:
+        output = target / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with (root / relative).open('rb') as src, output.open('xb') as dst:
+            shutil.copyfileobj(src, dst)
+        records.append({'path': relative.as_posix(), 'sha256': _sha256(output)})
+    return sorted(records, key=lambda row: row['path'])
+
+
+def render_subject(subject: str, workspace: Path, fs_dir: Path, staging: Path, runner) -> tuple[Path, Path]:
+    """Run pinned fmriprepviz once; return its GIF (with an HTML sibling) and log."""
+    output = staging / f'sub-{subject}/sub-{subject}_desc-registration.gif'
+    output.parent.mkdir(parents=True)
+    command = ('fmriprepviz', str(workspace), '--subject', subject, '--fs-dir', str(fs_dir),
+               '--n-cuts', '7', '--fps', '2', '-o', str(output))
+    log = output.with_suffix('.log')
+    try:
+        with log.open('w') as stream:
+            runner(command, check=True, stdout=stream, stderr=subprocess.STDOUT,
+                   env={**os.environ, 'MPLBACKEND': 'Agg'})
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f'fmriprepviz failed for sub-{subject}:\n{log.read_text()[-4000:]}') from error
+    return output, log
+
+
+def write_description(staging: Path) -> dict:
+    description = staging / 'dataset_description.json'
+    description.write_text(_json({'Name': 'BOLD-to-anatomical registration review', 'BIDSVersion': '1.10.0',
+        'DatasetType': 'derivative', 'GeneratedBy': [{'Name': 'fmriprepviz', 'Version': VERSION,
+            'CodeURL': f'https://github.com/poldrack/fmriprepviz/tree/{REVISION}'}]}))
+    return {'path': description.name, 'sha256': _sha256(description)}
+
+
 def _registered(root, study, runner):
     identity = _require_dataset(root, runner=runner)
     commit = _git(root, 'rev-parse', 'HEAD', runner=runner)
@@ -134,17 +176,7 @@ def prepare_registration_qc(config, *, runner=subprocess.run) -> Path:
             subject = row['subject']
             with tempfile.TemporaryDirectory(prefix='inputs-', dir=temporary) as workspace:
                 refs = extract_boldrefs(source / row['archive']['path'], subject, Path(workspace))
-                output = staging / f'sub-{subject}/sub-{subject}_desc-registration.gif'
-                output.parent.mkdir(parents=True)
-                command = ('fmriprepviz', workspace, '--subject', subject, '--fs-dir',
-                           str(subjects_dir / f'sub-{subject}'), '--n-cuts', '7', '--fps', '2', '-o', str(output))
-                log = output.with_suffix('.log')
-                try:
-                    with log.open('w') as stream:
-                        runner(command, check=True, stdout=stream, stderr=subprocess.STDOUT,
-                               env={**os.environ, 'MPLBACKEND': 'Agg'})
-                except subprocess.CalledProcessError as error:
-                    raise RuntimeError(f'fmriprepviz failed for sub-{subject}:\n{log.read_text()[-4000:]}') from error
+                output, log = render_subject(subject, Path(workspace), subjects_dir / f'sub-{subject}', staging, runner)
                 products = [{'path': p.relative_to(staging).as_posix(), 'sha256': _sha256(p)}
                             for p in (output, output.with_suffix('.html'))]
                 provenance = transformation('fmriprepviz', f'sub-{subject}',
@@ -156,11 +188,7 @@ def prepare_registration_qc(config, *, runner=subprocess.run) -> Path:
                 lineage.write_text(_json(provenance))
                 evidence.extend(products + [{'path': p.relative_to(staging).as_posix(), 'sha256': _sha256(p)}
                                             for p in (log, lineage)])
-        description = staging / 'dataset_description.json'
-        description.write_text(_json({'Name': 'BOLD-to-anatomical registration review', 'BIDSVersion': '1.10.0',
-            'DatasetType': 'derivative', 'GeneratedBy': [{'Name': 'fmriprepviz', 'Version': VERSION,
-                'CodeURL': f'https://github.com/poldrack/fmriprepviz/tree/{REVISION}'}]}))
-        evidence.append({'path': description.name, 'sha256': _sha256(description)})
+        evidence.append(write_description(staging))
         (staging / RECEIPT).write_text(_json({'schema_version': 1, 'stage': 'fmriprepviz',
             'status': 'success', 'inputs': inputs, 'reconstruction': reconstruction, 'outputs': evidence}))
         if (_registered(source, study, runner)[1] != commit

@@ -36,6 +36,15 @@ Before rendering, it extracts the fMRIPrep reports and checks BOLD/CIFTI lengths
 confound rows and TRs against the trimmed inputs. Mismatches stop the handoff;
 passing checks do not replace visual review.
 
+`processing review-derivative` runs the same checks and fmriprepviz on another,
+unregistered fMRIPrep derivative, in ZIP or plain BIDS layout, without making it
+the campaign. It reads the source read-only from the Oak study's
+`derivatives/`, and registers new `<name>+review` and `fmriprepviz-0.1.0-<name>`
+datasets in the working study whose receipts name the source. `records publish`
+rebuilds the shared dashboard index from a clean working study and audits it
+against the Oak copy, without copying or pushing datasets. See
+[dashboard records](docs/dashboard-records.md#other-fmriprep-derivatives).
+
 The current campaign uses fMRIPrep 25.2.7-rc1 with rigid BOLD atlas initialization
 and `--project-goodvoxels`. The DataLad container commit and
 `code/network_fmri/fmriprep-build.json` record the exact image and package versions.

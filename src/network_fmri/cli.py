@@ -34,6 +34,11 @@ def get_parser() -> argparse.ArgumentParser:
     records_build = record_commands.add_parser("build")
     records_build.add_argument("config", type=Path)
     records_build.add_argument("--output", required=True, type=Path)
+    records_publish = record_commands.add_parser(
+        "publish", help="rebuild the shared index audited at Oak, without copying or pushing datasets")
+    records_publish.add_argument("config", type=Path)
+    records_publish.add_argument("--index", required=True, type=Path)
+    records_publish.add_argument("--group")
     reviews = commands.add_parser("reviews", help="migrate verified human reviews")
     review_commands = reviews.add_subparsers(dest="review_command", required=True)
     scan_migration = review_commands.add_parser("migrate-scan")
@@ -77,6 +82,18 @@ def get_parser() -> argparse.ArgumentParser:
     surface_qc = processing_commands.add_parser("prepare-surface-qc", help="generate FSQC evidence from merged surfaces")
     surface_qc.add_argument("config", type=Path)
     surface_qc.add_argument("--pilot-subject")
+    derivative = processing_commands.add_parser(
+        "review-derivative",
+        help="build dashboard review companions for a named fMRIPrep derivative (not the campaign)")
+    derivative.add_argument("config", type=Path)
+    derivative.add_argument("--pilot-subject")
+    derivative.add_argument("--source", required=True,
+                            help="fMRIPrep-<name>, read from <durable sibling>/derivatives and unregistered "
+                                 "in the study (ZIP or plain BIDS layout)")
+    derivative.add_argument("--surface-evidence", required=True,
+                            help="registered derivatives/FreeSurfer-...+review dataset with reviewed ribbons")
+    derivative.add_argument("--subject", action="append",
+                            help="review only these subjects (repeatable; default: configured cohort)")
     processing_review = processing_commands.add_parser("prepare-review")
     processing_review.add_argument("config", type=Path)
     processing_review.add_argument("--pilot-subject")
@@ -129,9 +146,17 @@ def main(argv: list[str] | None = None) -> int:
         return pipeline.stage_main(args[1:])
     parsed = get_parser().parse_args(args)
     if parsed.command == "records":
-        print(json.dumps(
-            build_index(WorkflowConfig.load(parsed.config), parsed.output), sort_keys=True
-        ))
+        config = WorkflowConfig.load(parsed.config)
+        if parsed.records_command == "publish":
+            from network_fmri.publication import publish_index, require_published
+            if config.mechababs is None:
+                raise ValueError("workflow configuration is missing [mechababs]")
+            require_published(config.mechababs.study_dir, config.mechababs.durable_sibling,
+                              raw_slot=config.mechababs.raw_slot)
+            result = publish_index(config, parsed.index, group=parsed.group)
+        else:
+            result = build_index(config, parsed.output)
+        print(json.dumps(result, sort_keys=True))
         return 0
     if parsed.command == "publish":
         from network_fmri.publication import publish_study
@@ -203,6 +228,13 @@ def main(argv: list[str] | None = None) -> int:
         config = WorkflowConfig.load(parsed.config)
         if getattr(parsed, "pilot_subject", None):
             config = pipeline.pilot_config(config, parsed.pilot_subject)
+        if parsed.processing_command == "review-derivative":
+            # Deliberately independent of the campaign plan; see docs/dashboard-records.md.
+            from network_fmri.derivative_review import review_derivative
+            result = review_derivative(config, parsed.source, surface_evidence=parsed.surface_evidence,
+                                       subjects=[s.removeprefix("sub-") for s in parsed.subject or ()])
+            print(json.dumps(result, sort_keys=True))
+            return 2 if result["state"] == "output-checks-failed" else 0
         manager = ProcessingManager(config)
         if parsed.processing_command == "plan":
             for stage in manager.plan():
