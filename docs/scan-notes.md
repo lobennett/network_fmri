@@ -12,7 +12,7 @@ MRIQC evidence and requires explicit approval in `scan_decisions.tsv` before cur
 | MRIQC motion evidence | echo-2; mean FD ≥0.2 mm for rest; task: mean FD ≥0.2 mm or ≥20% frames at FD ≥0.5 mm |
 | Anatomy | more than one T1w or T2w, or no T2w, requires review and an MRIQC recommendation |
 | Echoes | a missing echo-1, echo-2, or echo-3 requires review |
-| FreeSurfer | standalone FreeSurfer 8.2.0 runs `recon-all`; every subject's white and pial surfaces require explicit approval before full fMRIPrep |
+| FreeSurfer | standalone FreeSurfer 8.2.0 runs `recon-all` (`-T2 -T2pial` when a T2w exists; sub-s19 adds `-bbr-init-header`); every subject's white and pial surfaces require explicit approval before full fMRIPrep |
 | fMRIPrep | one subject across sessions, `--dummy-scans 0`, `--no-submm-recon`, `--project-goodvoxels` |
 | Output spaces | `MNI152NLin2009cAsym:res-2 T1w fsnative fsaverage6`, with 91k CIFTI |
 
@@ -83,6 +83,23 @@ subject-task combinations, while `source_manifest.tsv` records hashes and origin
 paths. Existing QA exclusions remain evidence; no available raw behavior was removed.
 
 ## Preprocessing and known limitations
+
+Sub-s19's recon-all adds `-bbr-init-header`, so recon-all's T2w-to-T1w registration
+(`bbregister`) starts from the scanner header instead of the default `mri_coreg`
+start. In the FreeSurfer 8.2.0 campaign the default start failed silently for s19:
+final cost 0.923 and 3.8% gray/white contrast, against 0.022 to 0.075 for the other
+44 subjects with a T2w. The T2 sat about 17 mm off the anatomy, `-T2pial` pulled about
+a fifth of s19's pial surface off cortex, and fMRIPrep, which starts BOLD-to-anatomy
+registration from the FreeSurfer subject's `T2.mgz`, misaligned all 57 of s19's BOLD
+runs by 12 to 27 mm. With the header start the registration ended at cost 0.031 and
+44.5% contrast, everything before the T2 step was identical, and fMRIPrep reruns
+aligned within 0.2 mm. `T2_REGISTRATION_INIT` in `src/network_fmri/freesurfer_app.py`
+holds this setting, because that file is the only project code in the FreeSurfer
+image; it accepts only unprefixed subject labels and the header start. Correction
+restarts pass the same option. recon-all reuses the copied `mri/T2.mgz` there, so the
+option matters only if it registers again. The subject's reconstruction receipt
+records the option and this reason under `t2_registration`. Other subjects' commands
+are unchanged.
 
 The corrected campaign uses fMRIPrep 25.2.7-rc1 with `--project-goodvoxels`, 91k CIFTI,
 and niworkflows 1.15.3. Its BOLD `init_aff` transform is rigid, retaining affine
