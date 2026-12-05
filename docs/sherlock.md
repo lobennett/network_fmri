@@ -42,6 +42,14 @@ interruption. Only one controller can operate on the study at a time.
 The FreeSurfer profile binds job-specific temporary storage to both `/tmp` and
 `/scratch`; FreeSurfer 8.2's `mri_vsinus_seg` writes to `/scratch` directly.
 
+The FreeSurfer image copies `src/network_fmri/freesurfer_app.py` at build time, and
+the app config selects the image by name. Sub-s19's `-bbr-init-header` setting lives
+in that adapter, and an image built before it runs s19 without the option and still
+reports success. Before submitting s19's FreeSurfer job, rebuild the image from
+`containers/freesurfer-8.2.0.def` at the pinned checkout and re-register it. Afterward,
+confirm that the `command` in the derivative's
+`FreeSurfer-8.2.0/code/sub-s19_reconstruction.json` ends in `-bbr-init-header`.
+
 ```bash
 uv run --frozen network-fmri study init workflow.toml --pilot-subject s03
 uv run --frozen network-fmri processing plan workflow.toml --pilot-subject s03

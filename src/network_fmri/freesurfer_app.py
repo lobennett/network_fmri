@@ -13,18 +13,14 @@ import stat
 import subprocess
 
 # Subjects whose T2w-to-T1w registration inside recon-all starts from the scanner
-# header instead of recon-all's default mri_coreg start. This file is the only project
-# code in the FreeSurfer image, so the setting lives here. See docs/scan-notes.md.
-T2_REGISTRATION_INIT = {
-    "s19": {
-        "init": "header",
-        "reason": "The default coreg start misplaced the T2w by about 17 mm (bbregister cost "
-                  "0.923, 3.8% gray/white contrast; other subjects 0.022 to 0.075), so -T2pial "
-                  "pulled the pial surface off cortex. The header start gave cost 0.031.",
-    },
+# header (-bbr-init-header) instead of recon-all's default mri_coreg start, each with
+# its reason. This file is the only project code in the FreeSurfer image, so the
+# setting lives here. See docs/scan-notes.md.
+T2_HEADER_INIT = {
+    "s19": "The default coreg start misplaced the T2w by about 17 mm (bbregister cost "
+           "0.923, 3.8% gray/white contrast; other subjects 0.022 to 0.075), so -T2pial "
+           "pulled the pial surface off cortex. The header start gave cost 0.031.",
 }
-# Only recon-all's T2 registration start is configurable, and only to the header.
-_T2_INIT_OPTIONS = {"header": "-bbr-init-header"}
 
 
 def _subject(subject: str) -> str:
@@ -33,24 +29,8 @@ def _subject(subject: str) -> str:
     return f"sub-{subject}"
 
 
-def t2_registration(subject: str, t2: Path | None,
-                    settings: dict | None = None) -> dict | None:
-    """Return the validated T2 registration setting for one subject, if configured."""
-    settings = T2_REGISTRATION_INIT if settings is None else settings
-    for label, setting in settings.items():
-        if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9]+", label):
-            raise ValueError(f"T2 registration subject must be an unprefixed BIDS label: {label!r}")
-        if (not isinstance(setting, dict) or set(setting) != {"init", "reason"}
-                or setting["init"] not in _T2_INIT_OPTIONS
-                or not isinstance(setting["reason"], str) or not setting["reason"].strip()):
-            raise ValueError(f"unsupported T2 registration setting for {label}: {setting!r}")
-    setting = settings.get(subject)
-    if setting is None:
-        return None
-    if t2 is None:
-        raise ValueError(f"T2 registration is configured for {_subject(subject)}, which has no T2w")
-    return {"init": setting["init"], "option": _T2_INIT_OPTIONS[setting["init"]],
-            "reason": setting["reason"]}
+def _t2_header_init(subject: str, t2: Path | None) -> tuple[str, ...]:
+    return ("-bbr-init-header",) if t2 and subject in T2_HEADER_INIT else ()
 
 
 def select_anatomy(bids: Path, subject: str) -> tuple[Path, Path | None]:
@@ -68,10 +48,8 @@ def select_anatomy(bids: Path, subject: str) -> tuple[Path, Path | None]:
 
 
 def recon_command(t1: Path, t2: Path | None, subject: str,
-                  subjects_dir: Path, threads: int,
-                  settings: dict | None = None) -> tuple[str, ...]:
+                  subjects_dir: Path, threads: int) -> tuple[str, ...]:
     label = _subject(subject)
-    registration = t2_registration(subject, t2, settings)
     if threads < 1:
         raise ValueError("threads must be positive")
     target = Path(subjects_dir) / label
@@ -80,7 +58,7 @@ def recon_command(t1: Path, t2: Path | None, subject: str,
     command = ("recon-all", "-s", label, "-sd", str(subjects_dir), "-i", str(t1),
                "-all", "-openmp", str(threads))
     command += ("-T2", str(t2), "-T2pial") if t2 else ()
-    return command + ((registration["option"],) if registration else ())
+    return command + _t2_header_init(subject, t2)
 
 
 def _sha256(path: Path) -> str:
@@ -112,9 +90,6 @@ def run_subject(bids: Path, output: Path, subject: str, *, threads: int = 4,
                    for p in (t1, t2) if p is not None],
         "status": "running", "exit_code": None,
     }
-    registration = t2_registration(subject, t2)
-    if registration:
-        record["t2_registration"] = registration
     # Reserve the receipt exclusively: a second worker cannot start this subject.
     with receipt.open("x") as stream:
         json.dump(record, stream, indent=2)
@@ -167,20 +142,17 @@ def run_correction(bids: Path, output: Path, subject: str, *, corrections: Path,
     receipt = output / "code" / f"{label}_reconstruction.json"
     if target.exists() or target.is_symlink() or receipt.exists() or receipt.is_symlink():
         raise ValueError("correction output already exists")
-    registration = t2_registration(subject, t2)
     command = ()
     if kind != "none":
         restart = ("-autorecon-pial",) if kind == "pial" else ("-autorecon2-wm", "-autorecon3")
         command = ("recon-all", "-s", label, "-sd", str(subjects), *restart,
                    "-openmp", str(threads)) + (("-T2pial",) if t2 else ())
         # recon-all reuses the copied mri/T2.mgz; the option keeps any re-registration aligned.
-        command += (registration["option"],) if registration else ()
+        command += _t2_header_init(subject, t2)
     receipt.parent.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "subject": label, "build": build, "inputs": inputs,
               "command": list(command), "correction": record, "status": "running",
               "started_at": datetime.now(timezone.utc).isoformat(), "exit_code": None}
-    if registration:
-        result["t2_registration"] = registration
     with receipt.open("x") as stream:
         json.dump(result, stream, indent=2)
     try:

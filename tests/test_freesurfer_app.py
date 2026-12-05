@@ -94,47 +94,30 @@ def test_s19_registers_t2_from_the_scanner_header(tmp_path):
 
 @pytest.mark.parametrize("t2", [Path("t2.nii.gz"), None])
 def test_unconfigured_subject_command_is_unchanged(tmp_path, t2):
-    from network_fmri.freesurfer_app import T2_REGISTRATION_INIT, recon_command
-    assert "s03" not in T2_REGISTRATION_INIT
+    from network_fmri.freesurfer_app import T2_HEADER_INIT, recon_command
+    assert "s03" not in T2_HEADER_INIT
     cmd = recon_command(Path("t1.nii.gz"), t2, "s03", tmp_path, 4)
     assert cmd == ("recon-all", "-s", "sub-s03", "-sd", str(tmp_path), "-i", "t1.nii.gz",
                    "-all", "-openmp", "4") + (("-T2", "t2.nii.gz", "-T2pial") if t2 else ())
 
 
-REASON = "documented reason"
-
-
-@pytest.mark.parametrize("settings", [
-    {"sub-s19": {"init": "header", "reason": REASON}},
-    {"../s19": {"init": "header", "reason": REASON}},
-    {"s19;exit": {"init": "header", "reason": REASON}},
-    {"": {"init": "header", "reason": REASON}},
-    {"s19": {"init": "coreg", "reason": REASON}},
-    {"s19": {"init": "fsl", "reason": REASON}},
-    {"s19": {"init": "-bbr-init-header", "reason": REASON}},
-    {"s19": {"init": "header", "reason": REASON, "args": ["-noskullstrip"]}},
-    {"s19": {"init": "header", "reason": " "}},
-    {"s19": {"init": "header"}},
-    {"s19": "-bbr-init-header"},
-])
-def test_invalid_t2_registration_settings_are_rejected(tmp_path, settings):
+def test_header_start_needs_a_t2(tmp_path):
     from network_fmri.freesurfer_app import recon_command
-    # Any invalid entry blocks every subject, not only the one it names.
-    for subject in ("s19", "s03"):
-        with pytest.raises(ValueError, match="T2 registration"):
-            recon_command(Path("t1"), Path("t2"), subject, tmp_path, 4, settings)
+    cmd = recon_command(Path("t1.nii.gz"), None, "s19", tmp_path, 4)
+    assert cmd == ("recon-all", "-s", "sub-s19", "-sd", str(tmp_path), "-i", "t1.nii.gz",
+                   "-all", "-openmp", "4")
 
 
-def test_t2_registration_requires_a_t2(tmp_path):
-    from network_fmri.freesurfer_app import recon_command
-    with pytest.raises(ValueError, match="no T2w"):
-        recon_command(Path("t1"), None, "s19", tmp_path, 4)
+def test_header_start_subjects_are_unprefixed_bids_labels():
+    from network_fmri.freesurfer_app import T2_HEADER_INIT, _subject
+    assert "s19" in T2_HEADER_INIT
+    for label, reason in T2_HEADER_INIT.items():
+        assert _subject(label) == f"sub-{label}" and reason.strip()
 
 
-def test_configured_reconstruction_receipt_records_t2_registration(tmp_path, monkeypatch):
+def test_reconstruction_receipt_command_records_the_header_start(tmp_path, monkeypatch):
     from network_fmri import freesurfer_app
-    monkeypatch.setattr(freesurfer_app, "T2_REGISTRATION_INIT",
-                        {"s03": {"init": "header", "reason": REASON}})
+    monkeypatch.setattr(freesurfer_app, "T2_HEADER_INIT", {"s03": "documented reason"})
     bids = tmp_path / "bids"
     anatomy(bids)
     anatomy(bids, "T2w", "04")
@@ -143,16 +126,3 @@ def test_configured_reconstruction_receipt_records_t2_registration(tmp_path, mon
                                          runner=lambda cmd, **kwargs: calls.append(cmd))
     record = json.loads(receipt.read_text())
     assert calls[0][-1] == "-bbr-init-header" and record["command"] == list(calls[0])
-    assert record["t2_registration"] == {"init": "header", "option": "-bbr-init-header",
-                                         "reason": REASON}
-
-
-def test_unconfigured_reconstruction_receipt_has_no_t2_registration(tmp_path):
-    from network_fmri.freesurfer_app import run_subject
-    bids = tmp_path / "bids"
-    anatomy(bids)
-    anatomy(bids, "T2w", "04")
-    receipt = run_subject(bids, tmp_path / "out", "s03", build="freesurfer-8.2.0",
-                          runner=lambda cmd, **kwargs: None)
-    record = json.loads(receipt.read_text())
-    assert "t2_registration" not in record and record["command"][-1] == "-T2pial"
