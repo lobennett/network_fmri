@@ -101,8 +101,10 @@ option matters only if it registers again. Other subjects' commands are unchange
 
 The image copies the adapter at build time, so an image built before this setting
 runs s19 without the option and still reports success. Rebuild and re-register the
-FreeSurfer image from `containers/freesurfer-8.2.0.def` before s19's job. S19's
-reconstruction receipt `command` must end in `-bbr-init-header`.
+FreeSurfer image from `containers/freesurfer-8.2.0.def` before s19's job. The receipt
+written by s19's fresh reconstruction job must record a `command` ending in
+`-bbr-init-header`. A later `<campaign>-editN` campaign that copies s19 unchanged
+records an empty `command`, so check the campaign that ran recon-all.
 
 The corrected campaign uses fMRIPrep 25.2.7-rc1 with `--project-goodvoxels`, 91k CIFTI,
 and niworkflows 1.15.3. Its BOLD `init_aff` transform is rigid, retaining affine

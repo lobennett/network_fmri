@@ -47,8 +47,10 @@ the app config selects the image by name. Sub-s19's `-bbr-init-header` setting l
 in that adapter, and an image built before it runs s19 without the option and still
 reports success. Before submitting s19's FreeSurfer job, rebuild the image from
 `containers/freesurfer-8.2.0.def` at the pinned checkout and re-register it. Afterward,
-confirm that the `command` in the derivative's
-`FreeSurfer-8.2.0/code/sub-s19_reconstruction.json` ends in `-bbr-init-header`.
+confirm that the `command` in `FreeSurfer-8.2.0/code/sub-s19_reconstruction.json` ends
+in `-bbr-init-header`. Read it from s19's result archive in the campaign that ran that
+job: the label in `workflow.toml` at submission. A later `<campaign>-editN` campaign
+that copies s19 unchanged records an empty `command`.
 
 ```bash
 uv run --frozen network-fmri study init workflow.toml --pilot-subject s03
