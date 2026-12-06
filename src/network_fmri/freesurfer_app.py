@@ -29,10 +29,6 @@ def _subject(subject: str) -> str:
     return f"sub-{subject}"
 
 
-def _t2_header_init(subject: str, t2: Path | None) -> tuple[str, ...]:
-    return ("-bbr-init-header",) if t2 and subject in T2_HEADER_INIT else ()
-
-
 def select_anatomy(bids: Path, subject: str) -> tuple[Path, Path | None]:
     root = Path(bids) / _subject(subject)
     selected = []
@@ -58,7 +54,7 @@ def recon_command(t1: Path, t2: Path | None, subject: str,
     command = ("recon-all", "-s", label, "-sd", str(subjects_dir), "-i", str(t1),
                "-all", "-openmp", str(threads))
     command += ("-T2", str(t2), "-T2pial") if t2 else ()
-    return command + _t2_header_init(subject, t2)
+    return command + (("-bbr-init-header",) if t2 and subject in T2_HEADER_INIT else ())
 
 
 def _sha256(path: Path) -> str:
@@ -147,8 +143,6 @@ def run_correction(bids: Path, output: Path, subject: str, *, corrections: Path,
         restart = ("-autorecon-pial",) if kind == "pial" else ("-autorecon2-wm", "-autorecon3")
         command = ("recon-all", "-s", label, "-sd", str(subjects), *restart,
                    "-openmp", str(threads)) + (("-T2pial",) if t2 else ())
-        # recon-all reuses the copied mri/T2.mgz; the option keeps any re-registration aligned.
-        command += _t2_header_init(subject, t2)
     receipt.parent.mkdir(parents=True, exist_ok=True)
     result = {"schema_version": 1, "subject": label, "build": build, "inputs": inputs,
               "command": list(command), "correction": record, "status": "running",

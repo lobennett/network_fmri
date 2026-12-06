@@ -50,7 +50,9 @@ reports success. Before submitting s19's FreeSurfer job, rebuild the image from
 confirm that the `command` in `FreeSurfer-8.2.0/code/sub-s19_reconstruction.json` ends
 in `-bbr-init-header`. Read it from s19's result archive in the campaign that ran that
 job: the label in `workflow.toml` at submission. A later `<campaign>-editN` campaign
-that copies s19 unchanged records an empty `command`.
+records an empty `command` for an unchanged copy of s19 and a restart command without
+the option for a correction. A correction restart keeps the existing T2 registration,
+so rebuild s19 from scratch; never correct it from a baseline built without the option.
 
 ```bash
 uv run --frozen network-fmri study init workflow.toml --pilot-subject s03

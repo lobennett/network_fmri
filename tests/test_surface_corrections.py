@@ -113,31 +113,16 @@ def test_restart_preserves_t2_and_records_outputs(tmp_path, kind, flags):
     assert (tmp_path / "out/subjects/sub-s03/mri/wm.mgz").stat().st_mode & 0o200
 
 
-@pytest.mark.parametrize("kind", ["wm", "pial"])
-def test_restart_keeps_the_header_start(tmp_path, monkeypatch, kind):
+def test_restart_never_claims_the_header_start(tmp_path, monkeypatch):
     from network_fmri import freesurfer_app
     monkeypatch.setattr(freesurfer_app, "T2_HEADER_INIT", {"s03": "documented reason"})
-    bids, inputs = correction_input(tmp_path, kind)
+    bids, inputs = correction_input(tmp_path, "wm")
     calls = []
     def runner(cmd, **kwargs):
         calls.append(cmd)
         (tmp_path / "out/subjects/sub-s03/scripts/recon-all.done").write_text("corrected")
     receipt = freesurfer_app.run_correction(bids, tmp_path / "out", "s03", corrections=inputs,
                                             build="freesurfer-8.2.0", runner=runner)
-    record = json.loads(receipt.read_text())
-    assert calls[0][-2:] == ("-T2pial", "-bbr-init-header")
-    assert record["command"] == list(calls[0])
-
-
-def test_restart_of_unconfigured_subject_is_unchanged(tmp_path):
-    from network_fmri.freesurfer_app import run_correction
-    bids, inputs = correction_input(tmp_path, "wm")
-    calls = []
-    def runner(cmd, **kwargs):
-        calls.append(cmd)
-        (tmp_path / "out/subjects/sub-s03/scripts/recon-all.done").write_text("corrected")
-    receipt = run_correction(bids, tmp_path / "out", "s03", corrections=inputs,
-                             build="freesurfer-8.2.0", runner=runner)
     assert calls[0] == ("recon-all", "-s", "sub-s03", "-sd", str(tmp_path / "out/subjects"),
                         "-autorecon2-wm", "-autorecon3", "-openmp", "4", "-T2pial")
     assert json.loads(receipt.read_text())["command"] == list(calls[0])
