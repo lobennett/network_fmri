@@ -91,12 +91,16 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
 
     _collect_decisions(study / "code/network_fmri/scan_decisions.tsv", study, entities, decisions, findings)
     derivatives: dict[str, dict] = {}
+    aliases = _derivative_aliases(study)
     for path in sorted(study.glob('derivatives/fMRIPrep-*+review/code/network_fmri/fmriprep-evidence.json')):
+        if _top(path, study) in aliases:
+            continue
         value = _json(path, 'fMRIPrep output checks')
         inputs = value.get('inputs', {})
         review = _relative(path, study).split('/code/', 1)[0]
         source = _named_source(inputs)
-        entry = _derivative(derivatives, inputs.get('source_project') or review.removesuffix('+review'), inputs)
+        project = _canonical(inputs.get('source_project') or review.removesuffix('+review'), aliases)
+        entry = _derivative(derivatives, project, inputs)
         entry['reviews'].append({'path': review, 'status': value.get('status')})
         for result in value['subjects']:
             entity = Entity('fmriprep', subject=result['subject'])
@@ -107,10 +111,15 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
                             'source_commit': inputs.get('source_commit'), **source}, sort_keys=True)))
         artifacts.append(Artifact('fmriprep-evidence', _relative(path, study), kind='receipt'))
     for path in sorted(study.glob('derivatives/fmriprepviz-*/code/network_fmri/registration-qc.json')):
+        if _top(path, study) in aliases:
+            continue
         value = _json(path, 'registration QC receipt')
         inputs = value['inputs']
         source = _named_source(inputs)
-        entry = _derivative(derivatives, inputs['source_project'], inputs)
+        project = _canonical(inputs['source_project'], aliases)
+        if 'source_project' in source:
+            source['source_project'] = project
+        entry = _derivative(derivatives, project, inputs)
         entry['registrations'].append({'path': _relative(path, study).split('/code/', 1)[0],
                                        'status': value['status']})
         if source:
@@ -125,7 +134,7 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
             entities[entity.key] = entity
             findings.append(Finding(entity.key, 'registration-output', 'information', _relative(path, study),
                 json.dumps({'source_commit': inputs['source_commit'],
-                            'source_project': inputs['source_project'], **source}, sort_keys=True)))
+                            'source_project': project, **source}, sort_keys=True)))
         artifacts.append(Artifact('fmriprepviz', _relative(path, study), kind='receipt'))
     for path in sorted(study.glob('derivatives/fsqc-*/code/network_fmri/surface-qc.json')):
         value = _json(path, 'FSQC receipt')
@@ -207,8 +216,33 @@ def _named_source(inputs: dict) -> dict:
             'source_manifest_sha256': inputs['source_manifest']['sha256']}
 
 
+def _derivative_aliases(study: Path) -> dict[str, str]:
+    """Map each compatibility symlink under derivatives/ to the sibling dataset it names."""
+    root = study / 'derivatives'
+    if not root.is_dir():
+        return {}
+    aliases = {}
+    for path in root.iterdir():
+        target = path.resolve() if path.is_symlink() else None
+        if target and target.parent == root and target.is_dir() and (target / '.git').exists():
+            aliases[_relative(path, study)] = _relative(target, study)
+    return aliases
+
+
+def _top(path: Path, study: Path) -> str:
+    return '/'.join(path.relative_to(study).parts[:2])
+
+
+def _canonical(project: str, aliases: dict[str, str]) -> str:
+    """Study-relative project path with a compatibility symlink replaced by its target."""
+    top, _, rest = project.partition('/')
+    head, _, tail = rest.partition('/')
+    target = aliases.get(f'{top}/{head}')
+    return project if target is None else '/'.join(filter(None, (target, tail)))
+
+
 def _derivative(derivatives: dict, project: str, inputs: dict) -> dict:
-    """One entry per source project; symlinked compatibility paths add companions, not entries."""
+    """One entry per source project, keyed by its canonical (non-symlink) path."""
     named = inputs.get('review_kind') == 'named-derivative'
     entry = derivatives.setdefault(project, {
         'source_project': project, 'review_kind': 'campaign', 'source_key': None,
