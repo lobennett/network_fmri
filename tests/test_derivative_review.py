@@ -606,3 +606,57 @@ def test_index_publication_requires_oak_at_the_working_commit(study, tmp_path, m
         metadata = dict(db.execute('SELECT key,value FROM metadata'))
     assert metadata['source_index_built_at'] == '2026-12-02T00:00:00+00:00'
     assert metadata['source_index_sha256'] == hashlib.sha256(unaudited[0]).hexdigest()
+
+
+def test_compatibility_symlinks_file_under_their_target(study, tmp_path, monkeypatch):
+    """The Oct 14 rename left +network-v1 symlinks; a pre-rename receipt names v1."""
+    config, _ = study
+    campaign_companions(config)
+    root = config.mechababs.study_dir
+    viz = 'derivatives/fmriprepviz-0.1.0-25.2.7-rc1+full+network-v2'
+    receipt = root / viz / 'code/network_fmri/registration-qc.json'
+    value = json.loads(receipt.read_text())
+    value['inputs']['source_project'] = CAMPAIGN.replace('network-v2', 'network-v1')
+    receipt.write_text(json.dumps(value))
+    save(root / viz)
+    for name in (CAMPAIGN, CAMPAIGN + '+review', viz):
+        (root / name.replace('network-v2', 'network-v1')).symlink_to(Path(name).name)
+    output = index(config, tmp_path / 'index.sqlite', monkeypatch)['output']
+    with sqlite3.connect(output) as db:
+        derivatives = json.loads(
+            db.execute("SELECT value FROM metadata WHERE key='fmriprep_derivatives'").fetchone()[0])
+        findings = db.execute("SELECT finding_type, evidence_path, evidence_json FROM findings WHERE "
+                              "finding_type IN ('fmriprep-output-check','registration-output')").fetchall()
+    assert [entry['source_project'] for entry in derivatives] == [CAMPAIGN]
+    entry, = derivatives
+    assert entry['active'] is True
+    assert [row['path'] for row in entry['reviews']] == [CAMPAIGN + '+review']
+    assert [row['path'] for row in entry['registrations']] == [viz]
+    assert len(findings) == 2 and not any('network-v1' in path for _, path, _ in findings)
+    assert json.loads(dict((kind, value) for kind, _, value in findings)
+                      ['registration-output'])['source_project'] == CAMPAIGN
+
+
+def test_named_findings_name_the_target_of_a_compatibility_symlink(study, tmp_path, monkeypatch):
+    """A named review whose receipts name a symlink files every finding under its target."""
+    from network_fmri.derivative_review import review_derivative
+    config, runner = study
+    root = config.mechababs.study_dir
+    result = review_derivative(config, CLONE, surface_evidence=SURFACE, runner=runner)
+    alias = CLONE + '-old'
+    init(root / CLONE, str(uuid.uuid4()))
+    (root / alias).symlink_to(Path(CLONE).name)
+    for companion, receipt in ((result['review'], 'fmriprep-evidence.json'),
+                               (result['registration'], 'registration-qc.json')):
+        path = Path(companion) / 'code/network_fmri' / receipt
+        value = json.loads(path.read_text())
+        value['inputs']['source_project'] = alias
+        path.write_text(json.dumps(value))
+        save(Path(companion))
+    from network_fmri.records.collect import collect_study
+    records = collect_study(root, runner)
+    assert [entry['source_project'] for entry in records.derivatives] == [CLONE]
+    named = [json.loads(f.evidence_json) for f in records.findings
+             if f.finding_type in ('fmriprep-output-check', 'registration-output')]
+    assert {(f['source_key'], f['source_project']) for f in named} == {(f'{SOURCE_ID}@{CLONE}', CLONE)}
+    assert len(named) == 2

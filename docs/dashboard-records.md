@@ -132,12 +132,14 @@ To show one derivative, take its entry and keep findings whose `evidence_path`
 starts with one of its `reviews[].path` or `registrations[].path` followed by `/`.
 Do not filter by finding type alone: every derivative writes
 `fmriprep-output-check` and `registration-output` findings for the same subject
-entity. A campaign entry may list two companion paths when a compatibility
-symlink points at the same dataset.
+entity. A companion folder under `derivatives/` that is a compatibility symlink to a
+sibling dataset is skipped, and a receipt naming such a symlink as its source is
+filed under the symlink's target, so each dataset appears once.
 
 Findings from named reviews also carry `source_project`, `source_key`,
 `source_layout`, `active_campaign: false` and `source_manifest_sha256` in
-`evidence_json`. Their `registration-output` findings add
+`evidence_json`; `source_project` matches the entry's, with any compatibility
+symlink replaced by its target. Their `registration-output` findings add
 `reconstruction_verified`; mark overlays where it is `false`, because their
 ribbon may not match the source's T1w space. Campaign findings are unchanged.
 Named renders add no `fmriprepviz` stage attempts, so campaign attempt numbers and
