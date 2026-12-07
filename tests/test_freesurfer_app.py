@@ -83,3 +83,46 @@ def test_wrong_freesurfer_version_is_rejected(tmp_path):
     from network_fmri.freesurfer_app import run_subject
     with pytest.raises(ValueError, match="8.2.0"):
         run_subject(tmp_path, tmp_path / "out", "s03", build="freesurfer-7.3.2")
+
+
+def test_s19_registers_t2_from_the_scanner_header(tmp_path):
+    from network_fmri.freesurfer_app import recon_command
+    cmd = recon_command(Path("t1.nii.gz"), Path("t2.nii.gz"), "s19", tmp_path, 4)
+    assert cmd == ("recon-all", "-s", "sub-s19", "-sd", str(tmp_path), "-i", "t1.nii.gz",
+                   "-all", "-openmp", "4", "-T2", "t2.nii.gz", "-T2pial", "-bbr-init-header")
+
+
+@pytest.mark.parametrize("t2", [Path("t2.nii.gz"), None])
+def test_unconfigured_subject_command_is_unchanged(tmp_path, t2):
+    from network_fmri.freesurfer_app import T2_HEADER_INIT, recon_command
+    assert "s03" not in T2_HEADER_INIT
+    cmd = recon_command(Path("t1.nii.gz"), t2, "s03", tmp_path, 4)
+    assert cmd == ("recon-all", "-s", "sub-s03", "-sd", str(tmp_path), "-i", "t1.nii.gz",
+                   "-all", "-openmp", "4") + (("-T2", "t2.nii.gz", "-T2pial") if t2 else ())
+
+
+def test_header_start_needs_a_t2(tmp_path):
+    from network_fmri.freesurfer_app import recon_command
+    cmd = recon_command(Path("t1.nii.gz"), None, "s19", tmp_path, 4)
+    assert cmd == ("recon-all", "-s", "sub-s19", "-sd", str(tmp_path), "-i", "t1.nii.gz",
+                   "-all", "-openmp", "4")
+
+
+def test_header_start_subjects_are_unprefixed_bids_labels():
+    from network_fmri.freesurfer_app import T2_HEADER_INIT, _subject
+    assert "s19" in T2_HEADER_INIT
+    for label, reason in T2_HEADER_INIT.items():
+        assert _subject(label) == f"sub-{label}" and reason.strip()
+
+
+def test_reconstruction_receipt_command_records_the_header_start(tmp_path, monkeypatch):
+    from network_fmri import freesurfer_app
+    monkeypatch.setattr(freesurfer_app, "T2_HEADER_INIT", {"s03": "documented reason"})
+    bids = tmp_path / "bids"
+    anatomy(bids)
+    anatomy(bids, "T2w", "04")
+    calls = []
+    receipt = freesurfer_app.run_subject(bids, tmp_path / "out", "s03", build="freesurfer-8.2.0",
+                                         runner=lambda cmd, **kwargs: calls.append(cmd))
+    record = json.loads(receipt.read_text())
+    assert calls[0][-1] == "-bbr-init-header" and record["command"] == list(calls[0])

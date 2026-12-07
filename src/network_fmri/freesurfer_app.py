@@ -12,6 +12,16 @@ import shutil
 import stat
 import subprocess
 
+# Subjects whose T2w-to-T1w registration inside recon-all starts from the scanner
+# header (-bbr-init-header) instead of recon-all's default mri_coreg start, each with
+# its reason. This file is the only project code in the FreeSurfer image, so the
+# setting lives here. See docs/scan-notes.md.
+T2_HEADER_INIT = {
+    "s19": "The default coreg start misplaced the T2w by about 17 mm (bbregister cost "
+           "0.923, 3.8% gray/white contrast; other subjects 0.022 to 0.075), so -T2pial "
+           "pulled the pial surface off cortex. The header start gave cost 0.031.",
+}
+
 
 def _subject(subject: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9]+", subject):
@@ -43,7 +53,8 @@ def recon_command(t1: Path, t2: Path | None, subject: str,
         raise ValueError(f"reconstruction already exists: {target}")
     command = ("recon-all", "-s", label, "-sd", str(subjects_dir), "-i", str(t1),
                "-all", "-openmp", str(threads))
-    return command + (("-T2", str(t2), "-T2pial") if t2 else ())
+    command += ("-T2", str(t2), "-T2pial") if t2 else ()
+    return command + (("-bbr-init-header",) if t2 and subject in T2_HEADER_INIT else ())
 
 
 def _sha256(path: Path) -> str:
