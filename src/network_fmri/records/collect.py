@@ -98,8 +98,8 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
         value = _json(path, 'fMRIPrep output checks')
         inputs = value.get('inputs', {})
         review = _relative(path, study).split('/code/', 1)[0]
-        source = _named_source(inputs)
         project = _canonical(inputs.get('source_project') or review.removesuffix('+review'), aliases)
+        source = _named_source(inputs, project)
         entry = _derivative(derivatives, project, inputs)
         entry['reviews'].append({'path': review, 'status': value.get('status')})
         for result in value['subjects']:
@@ -115,10 +115,8 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
             continue
         value = _json(path, 'registration QC receipt')
         inputs = value['inputs']
-        source = _named_source(inputs)
         project = _canonical(inputs['source_project'], aliases)
-        if 'source_project' in source:
-            source['source_project'] = project
+        source = _named_source(inputs, project)
         entry = _derivative(derivatives, project, inputs)
         entry['registrations'].append({'path': _relative(path, study).split('/code/', 1)[0],
                                        'status': value['status']})
@@ -208,11 +206,11 @@ def collect_study(study: Path, runner=subprocess.run, *, raw_slot: str = "raw") 
 _NAMED_FIELDS = ('source_project', 'source_key', 'source_layout', 'active_campaign')
 
 
-def _named_source(inputs: dict) -> dict:
+def _named_source(inputs: dict, project: str) -> dict:
     """Extra finding fields for a named-derivative review; campaign findings stay unchanged."""
     if inputs.get('review_kind') != 'named-derivative':
         return {}
-    return {**{key: inputs[key] for key in _NAMED_FIELDS},
+    return {**{key: inputs[key] for key in _NAMED_FIELDS}, 'source_project': project,
             'source_manifest_sha256': inputs['source_manifest']['sha256']}
 
 
